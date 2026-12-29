@@ -1,0 +1,6 @@
+{
+  "name": "DroidForge",
+  "description": "Mobile Android IDE with Gemini AI coding assistant, GitHub Actions cloud builds, and Spawndroid testing.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
