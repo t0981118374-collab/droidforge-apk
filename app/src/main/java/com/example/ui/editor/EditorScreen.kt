@@ -27,6 +27,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.automirrored.outlined.WrapText
@@ -97,6 +98,7 @@ fun EditorScreen(
     onRenameBinary: (String) -> Unit,
     onReplaceBinary: (Uri) -> Unit,
     onDeleteBinary: (String) -> Unit,
+    onExitProject: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalIdePalette.current
@@ -152,6 +154,10 @@ fun EditorScreen(
                             onOpenFile(node.relativePath)
                             scope.launch { drawerState.close() }
                         }
+                    },
+                    onExitProjectClick = {
+                        scope.launch { drawerState.close() }
+                        onExitProject()
                     }
                 )
             }
@@ -551,7 +557,8 @@ private fun FileDrawerContent(
     onNewFileClick: () -> Unit,
     onNewFolderClick: () -> Unit,
     onImportZipClick: () -> Unit,
-    onNodeClick: (FileNode) -> Unit
+    onNodeClick: (FileNode) -> Unit,
+    onExitProjectClick: () -> Unit
 ) {
     val palette = LocalIdePalette.current
     Column(
@@ -634,6 +641,38 @@ private fun FileDrawerContent(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+        }
+
+        HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+        Surface(
+            color = palette.surfaceElevated,
+            shape = MaterialTheme.shapes.small,
+            border = BorderStroke(1.dp, palette.border),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .clickable(onClick = onExitProjectClick)
+                .testTag("drawer_exit_to_hub_button")
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier.padding(horizontal = 12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.ExitToApp,
+                    contentDescription = "Thoát về màn hình chọn dự án",
+                    tint = palette.textPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "Thoát về màn hình dự án",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.textPrimary
+                )
             }
         }
     }

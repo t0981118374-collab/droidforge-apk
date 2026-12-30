@@ -8,6 +8,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
@@ -109,7 +110,8 @@ class GitHubApiClient {
         branch: String,
         changedFiles: Map<String, File>,
         deletedPaths: List<String>,
-        commitMessage: String = "DroidForge delta sync"
+        commitMessage: String = "DroidForge delta sync",
+        onStatus: (String) -> Unit = {}
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(token.isNotBlank()) { "Thiếu GITHUB_TOKEN trong Vault" }
@@ -118,49 +120,27 @@ class GitHubApiClient {
                 return@runCatching "Không có file thay đổi"
             }
 
-            // 1. Get branch ref
-            val refReq = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/git/ref/heads/$branch")
-                .withGitHubHeaders(token)
-                .get()
-                .build()
-            val headCommitSha = client.newCall(refReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("Ref heads/$branch lỗi HTTP ${resp.code}: ${extractMessage(body)}")
-                JSONObject(body).getJSONObject("object").getString("sha")
+            // 1. Upload all changed blobs once (in parallel, max 3) so fast-forward retries are instant
+            val semaphore = Semaphore(3)
+            val uploadedCounter = AtomicInteger(0)
+            val totalChanged = changedFiles.size
+            val uploadedBlobs = coroutineScope {
+                changedFiles.entries.map { (relPath, file) ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val blobSha = createGitBlob(token, owner, repo, file.readBytes(), relPath)
+                            val done = uploadedCounter.incrementAndGet()
+                            if (done == 1 || done == totalChanged || done % 10 == 0) {
+                                onStatus("Đã tải blob $done/$totalChanged: ${relPath.substringAfterLast('/')}")
+                            }
+                            relPath to blobSha
+                        }
+                    }
+                }.awaitAll()
             }
 
-            // 2. Get base tree sha
-            val commitReq = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/git/commits/$headCommitSha")
-                .withGitHubHeaders(token)
-                .get()
-                .build()
-            val baseTreeSha = client.newCall(commitReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("Get commit lỗi HTTP ${resp.code}")
-                JSONObject(body).getJSONObject("tree").getString("sha")
-            }
-
-            // 3. Create blobs for changed files and assemble tree entries
             val treeEntries = JSONArray()
-            for ((relPath, file) in changedFiles) {
-                val bytes = file.readBytes()
-                val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                val blobPayload = JSONObject().apply {
-                    put("content", encoded)
-                    put("encoding", "base64")
-                }
-                val blobReq = Request.Builder()
-                    .url("$baseUrl/repos/$owner/$repo/git/blobs")
-                    .withGitHubHeaders(token)
-                    .post(blobPayload.toString().toRequestBody(jsonMediaType))
-                    .build()
-                val blobSha = client.newCall(blobReq).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IllegalStateException("Tạo blob $relPath lỗi HTTP ${resp.code}")
-                    JSONObject(body).getString("sha")
-                }
+            for ((relPath, blobSha) in uploadedBlobs) {
                 val mode = if (relPath == "gradlew") "100755" else "100644"
                 treeEntries.put(
                     JSONObject().apply {
@@ -182,55 +162,17 @@ class GitHubApiClient {
                 )
             }
 
-            // 4. Create new tree
-            val treePayload = JSONObject().apply {
-                put("base_tree", baseTreeSha)
-                put("tree", treeEntries)
-            }
-            val treeReq = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/git/trees")
-                .withGitHubHeaders(token)
-                .post(treePayload.toString().toRequestBody(jsonMediaType))
-                .build()
-            val newTreeSha = client.newCall(treeReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("Tạo tree lỗi HTTP ${resp.code}")
-                JSONObject(body).getString("sha")
-            }
-
-            // 5. Create commit
-            val newCommitPayload = JSONObject().apply {
-                put("message", commitMessage)
-                put("tree", newTreeSha)
-                put("parents", JSONArray().put(headCommitSha))
-            }
-            val newCommitReq = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/git/commits")
-                .withGitHubHeaders(token)
-                .post(newCommitPayload.toString().toRequestBody(jsonMediaType))
-                .build()
-            val newCommitSha = client.newCall(newCommitReq).execute().use { resp ->
-                val body = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) throw IllegalStateException("Tạo commit lỗi HTTP ${resp.code}")
-                JSONObject(body).getString("sha")
-            }
-
-            // 6. Update branch ref
-            val updateRefPayload = JSONObject().apply {
-                put("sha", newCommitSha)
-                put("force", false)
-            }
-            val updateRefReq = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/git/refs/heads/$branch")
-                .withGitHubHeaders(token)
-                .patch(updateRefPayload.toString().toRequestBody(jsonMediaType))
-                .build()
-            client.newCall(updateRefReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    throw IllegalStateException("Cập nhật branch lỗi HTTP ${resp.code}: ${extractMessage(body)}")
-                }
-            }
+            // 2. Retry tree -> commit -> PATCH ref if remote branch moved (HTTP 422 not a fast forward / 409)
+            val newCommitSha = commitWithFastForwardRetry(
+                token = token,
+                owner = owner,
+                repo = repo,
+                branch = branch,
+                treeEntries = treeEntries,
+                replaceRemoteTree = false,
+                commitMessage = commitMessage,
+                onRetryStatus = onStatus
+            )
             newCommitSha.take(7)
         }
     }
@@ -249,6 +191,7 @@ class GitHubApiClient {
         checkpointSize: Int = 50,
         versionJsonProvider: (pushedPathsSoFar: Set<String>) -> String?,
         commitMessage: String = "DroidForge checkpoint update",
+        replaceRemoteTree: Boolean = false,
         onProgress: (uploadedCount: Int, totalCount: Int, checkpointsCommitted: Int, statusLabel: String) -> Unit
     ): Result<GitPushSummary> = withContext(Dispatchers.IO) {
         runCatching {
@@ -268,8 +211,6 @@ class GitHubApiClient {
             var lastCommitSha = ""
 
             for ((chunkIdx, chunk) in chunks.withIndex()) {
-                val (headCommitSha, baseTreeSha) = fetchHeadAndTreeSha(token, owner, repo, branch)
-
                 val semaphore = Semaphore(safeConcurrency)
                 val uploadedChunkEntries = coroutineScope {
                     chunk.map { (relPath, file) ->
@@ -330,15 +271,17 @@ class GitHubApiClient {
                     commitMessage
                 }
 
-                val newCommitSha = commitTreeAndUpdateRef(
+                val newCommitSha = commitWithFastForwardRetry(
                     token = token,
                     owner = owner,
                     repo = repo,
                     branch = branch,
-                    headCommitSha = headCommitSha,
-                    baseTreeSha = baseTreeSha,
                     treeEntries = treeEntries,
-                    commitMessage = chunkCommitMsg
+                    replaceRemoteTree = replaceRemoteTree && chunkIdx == 0,
+                    commitMessage = chunkCommitMsg,
+                    onRetryStatus = { msg ->
+                        onProgress(uploadedCounter.get(), totalFiles, checkpointsCommitted, msg)
+                    }
                 )
                 checkpointsCommitted++
                 lastCommitSha = newCommitSha.take(7)
@@ -367,10 +310,15 @@ class GitHubApiClient {
         val refReq = Request.Builder()
             .url("$baseUrl/repos/$owner/$repo/git/ref/heads/$branch")
             .withGitHubHeaders(token)
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .get()
             .build()
         val headCommitSha = client.newCall(refReq).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            if (resp.code == 409) {
+                throw IllegalStateException("Kho Git đang trống (chưa có commit đầu tiên). Hãy tạo kho kèm README từ app hoặc khởi tạo branch trên GitHub.")
+            }
             if (!resp.isSuccessful) throw IllegalStateException("Ref heads/$branch lỗi HTTP ${resp.code}: ${extractMessage(body)}")
             JSONObject(body).getJSONObject("object").getString("sha")
         }
@@ -411,18 +359,61 @@ class GitHubApiClient {
         }
     }
 
+    private class FastForwardConflictException(message: String) : IllegalStateException(message)
+
+    private suspend fun commitWithFastForwardRetry(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        treeEntries: JSONArray,
+        replaceRemoteTree: Boolean,
+        commitMessage: String,
+        onRetryStatus: (String) -> Unit = {}
+    ): String {
+        val maxAttempts = 4
+        var lastError: Throwable? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                val (headCommitSha, baseTreeSha) = fetchHeadAndTreeSha(token, owner, repo, branch)
+                return commitTreeAndUpdateRef(
+                    token = token,
+                    owner = owner,
+                    repo = repo,
+                    branch = branch,
+                    headCommitSha = headCommitSha,
+                    baseTreeSha = if (replaceRemoteTree) null else baseTreeSha,
+                    treeEntries = treeEntries,
+                    commitMessage = commitMessage
+                )
+            } catch (conflict: FastForwardConflictException) {
+                lastError = conflict
+                if (attempt < maxAttempts) {
+                    onRetryStatus("Branch $branch vừa thay đổi trên GitHub, đang tự đồng bộ lại (lần ${attempt + 1}/$maxAttempts)...")
+                    delay(500L * attempt)
+                }
+            }
+        }
+        throw IllegalStateException(
+            "Không cập nhật được branch $branch sau $maxAttempts lần thử (${lastError?.message ?: "not a fast forward"}). " +
+                "Hãy kiểm tra xem nhánh có đang bị bảo vệ hoặc có tiến trình khác liên tục push vào nhánh này hay không."
+        )
+    }
+
     private fun commitTreeAndUpdateRef(
         token: String,
         owner: String,
         repo: String,
         branch: String,
         headCommitSha: String,
-        baseTreeSha: String,
+        baseTreeSha: String?,
         treeEntries: JSONArray,
         commitMessage: String
     ): String {
         val treePayload = JSONObject().apply {
-            put("base_tree", baseTreeSha)
+            if (!baseTreeSha.isNullOrBlank()) {
+                put("base_tree", baseTreeSha)
+            }
             put("tree", treeEntries)
         }
         val treeReq = Request.Builder()
@@ -432,7 +423,7 @@ class GitHubApiClient {
             .build()
         val newTreeSha = client.newCall(treeReq).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IllegalStateException("Tạo tree lỗi HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IllegalStateException("Tạo tree lỗi HTTP ${resp.code}: ${extractMessage(body)}")
             JSONObject(body).getString("sha")
         }
 
@@ -448,7 +439,7 @@ class GitHubApiClient {
             .build()
         val newCommitSha = client.newCall(newCommitReq).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) throw IllegalStateException("Tạo commit lỗi HTTP ${resp.code}")
+            if (!resp.isSuccessful) throw IllegalStateException("Tạo commit lỗi HTTP ${resp.code}: ${extractMessage(body)}")
             JSONObject(body).getString("sha")
         }
 
@@ -464,7 +455,11 @@ class GitHubApiClient {
         client.newCall(updateRefReq).execute().use { resp ->
             if (!resp.isSuccessful) {
                 val body = resp.body?.string().orEmpty()
-                throw IllegalStateException("Cập nhật branch lỗi HTTP ${resp.code}: ${extractMessage(body)}")
+                val msg = extractMessage(body)
+                if (resp.code == 422 && msg.contains("fast forward", ignoreCase = true) || resp.code == 409) {
+                    throw FastForwardConflictException("HTTP ${resp.code}: $msg")
+                }
+                throw IllegalStateException("Cập nhật branch lỗi HTTP ${resp.code}: $msg")
             }
         }
         return newCommitSha
@@ -507,19 +502,22 @@ class GitHubApiClient {
         token: String,
         owner: String,
         repo: String,
-        branch: String
+        branch: String,
+        event: String? = "workflow_dispatch"
     ): Result<Pair<Long, String?>> = withContext(Dispatchers.IO) {
         runCatching {
+            val eventQuery = if (!event.isNullOrBlank()) "&event=$event" else ""
             val req = Request.Builder()
-                .url("$baseUrl/repos/$owner/$repo/actions/runs?branch=$branch&event=workflow_dispatch&per_page=5")
+                .url("$baseUrl/repos/$owner/$repo/actions/runs?branch=$branch$eventQuery&per_page=5")
                 .withGitHubHeaders(token)
+                .header("Cache-Control", "no-cache")
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) throw IllegalStateException("Lấy runs lỗi HTTP ${resp.code}")
                 val runs = JSONObject(body).getJSONArray("workflow_runs")
-                if (runs.length() == 0) throw IllegalStateException("Chưa thấy workflow run mới")
+                if (runs.length() == 0) throw IllegalStateException("Chưa thấy workflow run nào trên nhánh $branch")
                 val latest = runs.getJSONObject(0)
                 latest.getLong("id") to latest.optString("html_url").takeIf { it.isNotBlank() }
             }
@@ -707,6 +705,54 @@ class GitHubApiClient {
             }
         }
 
+    suspend fun createRepository(
+        token: String,
+        name: String,
+        description: String = "",
+        isPrivate: Boolean = true
+    ): Result<GitHubRepoSummary> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(token.isNotBlank()) { "Thiếu GITHUB_TOKEN trong Vault" }
+            val cleanName = name.trim()
+            require(cleanName.isNotBlank()) { "Vui lòng nhập tên kho GitHub" }
+            require(REPO_NAME_REGEX.matches(cleanName)) {
+                "Tên kho chỉ nên gồm chữ cái, số, dấu gạch ngang (-), gạch dưới (_) hoặc dấu chấm (.)"
+            }
+
+            val payload = JSONObject().apply {
+                put("name", cleanName)
+                if (description.isNotBlank()) put("description", description.trim())
+                put("private", isPrivate)
+                put("auto_init", true)
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/user/repos")
+                .withGitHubHeaders(token)
+                .post(payload.toString().toRequestBody(jsonMediaType))
+                .build()
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                when (resp.code) {
+                    401 -> throw IllegalStateException("GITHUB_TOKEN không hợp lệ hoặc đã hết hạn (HTTP 401).")
+                    403 -> throw IllegalStateException("Token chưa có quyền tạo kho (HTTP 403). Với fine-grained PAT, hãy bật quyền Administration: Read and write hoặc tạo kho trên GitHub.")
+                    422 -> throw IllegalStateException("Kho \"$cleanName\" đã tồn tại trên GitHub hoặc tên không hợp lệ. Bạn có thể chọn kho cũ hoặc đổi tên khác.")
+                }
+                if (!resp.isSuccessful) {
+                    throw IllegalStateException("Tạo kho lỗi HTTP ${resp.code}: ${extractMessage(body)}")
+                }
+                val obj = JSONObject(body)
+                GitHubRepoSummary(
+                    id = obj.getLong("id"),
+                    name = obj.getString("name"),
+                    fullName = obj.getString("full_name"),
+                    owner = obj.getJSONObject("owner").getString("login"),
+                    defaultBranch = obj.optString("default_branch", "main"),
+                    isPrivate = obj.optBoolean("private", isPrivate)
+                )
+            }
+        }
+    }
+
     suspend fun fetchRemoteFileText(
         token: String,
         owner: String,
@@ -883,5 +929,9 @@ class GitHubApiClient {
     private fun extractMessage(body: String): String {
         return runCatching { JSONObject(body).optString("message", body.take(120)) }
             .getOrDefault(body.take(120))
+    }
+
+    companion object {
+        private val REPO_NAME_REGEX = Regex("^[A-Za-z0-9._-]{1,100}$")
     }
 }

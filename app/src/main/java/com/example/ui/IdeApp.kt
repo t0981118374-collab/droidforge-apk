@@ -63,6 +63,7 @@ import com.example.ui.projects.GitPushSheet
 import com.example.ui.projects.ProjectsScreen
 import com.example.ui.runner.RunnerScreen
 import com.example.ui.theme.LocalIdePalette
+import com.example.ui.welcome.WelcomeScreen
 
 @Composable
 fun IdeApp(
@@ -78,6 +79,35 @@ fun IdeApp(
             snackbarHostState.showSnackbar(msg)
             viewModel.clearStatusBanner()
         }
+    }
+
+    if (state.showWelcomeScreen) {
+        Scaffold(
+            containerColor = palette.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = {
+                SnackbarHost(hostState = snackbarHostState) { data ->
+                    Snackbar(
+                        snackbarData = data,
+                        containerColor = palette.surfaceElevated,
+                        contentColor = palette.textPrimary
+                    )
+                }
+            }
+        ) { _ ->
+            WelcomeScreen(
+                state = state,
+                onOpenProject = viewModel::selectProject,
+                onOpenSelfHost = viewModel::openSelfHostedProject,
+                onOpenStarterTemplate = viewModel::openStarterTemplateProject,
+                onCreateProject = viewModel::createProject,
+                onCloneProject = viewModel::createEmptyProjectAndClone,
+                onFetchGitHubRepos = viewModel::fetchGitHubRepos,
+                onImportZip = viewModel::importProjectZip,
+                onDeleteProject = viewModel::deleteProject
+            )
+        }
+        return
     }
 
     BoxWithConstraints(
@@ -214,7 +244,8 @@ private fun EditorTabContent(state: IdeUiState, viewModel: IdeViewModel) {
         onImportZip = viewModel::importProjectZip,
         onRenameBinary = viewModel::renameActiveBinary,
         onReplaceBinary = viewModel::replaceActiveBinary,
-        onDeleteBinary = viewModel::deletePath
+        onDeleteBinary = viewModel::deletePath,
+        onExitProject = viewModel::exitToProjectHub
     )
 }
 
@@ -248,6 +279,7 @@ private fun RunTabContent(state: IdeUiState, viewModel: IdeViewModel) {
         onSelectBuildType = viewModel::setBuildType,
         onStartPipeline = viewModel::startBuildPipeline,
         onStopPipeline = viewModel::stopPipeline,
+        onRefreshLatestRun = viewModel::refreshLatestGitHubRun,
         onRetryDownloadApk = viewModel::downloadLatestApk,
         onSelectLogFilter = viewModel::setLogFilter,
         onSetRangeAnchor = viewModel::setRangeAnchor,
@@ -270,6 +302,10 @@ private fun ProjectsTabContent(state: IdeUiState, viewModel: IdeViewModel) {
         onCreateEmptyAndClone = viewModel::createEmptyProjectAndClone,
         onFetchGitHubRepos = viewModel::fetchGitHubRepos,
         onAssignGitHubRepo = viewModel::assignGitHubRepoToProject,
+        onCreateGitHubRepo = { name, desc, isPrivate, onSuccess ->
+            viewModel.createGitHubRepo(name, desc, isPrivate) { onSuccess() }
+        },
+        onClearCreateRepoError = viewModel::clearCreateRepoError,
         onUpdateActiveRepo = viewModel::updateActiveProjectGitHub,
         onSetProjectPreferredAi = viewModel::setProjectPreferredAi,
         onOpenGitPushSheet = viewModel::openGitPushSheet,
@@ -285,7 +321,9 @@ private fun ProjectsTabContent(state: IdeUiState, viewModel: IdeViewModel) {
         onTestSpawndroid = viewModel::testSpawndroidConnection,
         onToggleAiBackgroundMode = viewModel::toggleAiBackgroundMode,
         onOpenSelfHost = viewModel::openSelfHostedProject,
-        onRestoreSelfHost = viewModel::restoreSelfHostedProject
+        onRestoreSelfHost = viewModel::restoreSelfHostedProject,
+        onExitProject = viewModel::exitToProjectHub,
+        onDeleteProject = viewModel::deleteProject
     )
 }
 

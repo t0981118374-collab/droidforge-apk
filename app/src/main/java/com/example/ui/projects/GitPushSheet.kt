@@ -24,6 +24,7 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -55,6 +56,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.model.GitPushConflictStrategy
 import com.example.model.GitPushMode
 import com.example.model.IdeUiState
 import com.example.model.ProjectConfig
@@ -73,13 +75,16 @@ fun GitPushSheet(
         concurrency: Int,
         disable100Limit: Boolean,
         bypassLimitHeavyFiles: Set<String>,
-        commitMessage: String
+        commitMessage: String,
+        conflictStrategy: GitPushConflictStrategy
     ) -> Unit
 ) {
     val palette = LocalIdePalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var mode by remember { mutableStateOf(GitPushMode.VERSION_JSON_DIFF) }
+    var conflictStrategy by remember { mutableStateOf(GitPushConflictStrategy.MERGE_OVERWRITE) }
+    var showReplaceConfirmDialog by remember { mutableStateOf(false) }
     var selectedPaths by remember { mutableStateOf(setOf<String>()) }
     var concurrency by remember { mutableIntStateOf(2) }
     var showAdvancedSettings by remember { mutableStateOf(false) }
@@ -99,8 +104,9 @@ fun GitPushSheet(
         }
     }
 
-    val (plannedCount, skippedCount) = remember(candidatePaths, disable100Limit, bypassLimitHeavyFiles) {
-        if (disable100Limit) {
+    val isReplaceAll = conflictStrategy == GitPushConflictStrategy.REPLACE_ALL
+    val (plannedCount, skippedCount) = remember(candidatePaths, disable100Limit, bypassLimitHeavyFiles, isReplaceAll) {
+        if (disable100Limit || isReplaceAll) {
             candidatePaths.size to 0
         } else {
             val forced = candidatePaths.count { it in bypassLimitHeavyFiles }
@@ -184,6 +190,52 @@ fun GitPushSheet(
                         selectedPaths = state.versionComparisons.map { it.path }.toSet()
                     },
                     modifier = Modifier.testTag("push_mode_all")
+                )
+            }
+
+            // Conflict / target repository strategy selector
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Kho đích:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = palette.textMuted
+                    )
+                    SheetOptionChip(
+                        label = "Gộp & ghi đè trùng tên",
+                        selected = !isReplaceAll,
+                        enabled = !isPushing,
+                        onClick = { conflictStrategy = GitPushConflictStrategy.MERGE_OVERWRITE },
+                        modifier = Modifier.testTag("push_strategy_merge")
+                    )
+                    SheetOptionChip(
+                        label = "Xóa sạch kho cũ rồi đẩy",
+                        selected = isReplaceAll,
+                        enabled = !isPushing,
+                        isWarning = true,
+                        onClick = {
+                            conflictStrategy = GitPushConflictStrategy.REPLACE_ALL
+                            mode = GitPushMode.ALL_FILES
+                            selectedPaths = state.versionComparisons.map { it.path }.toSet()
+                            disable100Limit = true
+                        },
+                        modifier = Modifier.testTag("push_strategy_replace")
+                    )
+                }
+                Text(
+                    text = if (isReplaceAll) {
+                        "Commit mới chỉ giữ lại $plannedCount file này (mọi file cũ khác trên branch bị gỡ khỏi nhánh, vẫn còn trong lịch sử Git). Tự tắt giới hạn 100 file."
+                    } else {
+                        "Giữ nguyên các file khác trên kho. Nếu trùng tên file, bản trên máy sẽ ghi đè bản trên GitHub."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isReplaceAll) palette.warning else palette.textMuted
                 )
             }
 
@@ -525,19 +577,24 @@ fun GitPushSheet(
                 }
                 Button(
                     onClick = {
-                        onConfirmPush(
-                            mode,
-                            selectedPaths,
-                            concurrency,
-                            disable100Limit,
-                            bypassLimitHeavyFiles,
-                            commitMessage
-                        )
+                        if (isReplaceAll) {
+                            showReplaceConfirmDialog = true
+                        } else {
+                            onConfirmPush(
+                                mode,
+                                selectedPaths,
+                                concurrency,
+                                disable100Limit,
+                                bypassLimitHeavyFiles,
+                                commitMessage,
+                                conflictStrategy
+                            )
+                        }
                     },
                     enabled = !isPushing && !state.isLoadingVersionDiff && plannedCount > 0,
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.success,
-                        contentColor = palette.background
+                        containerColor = if (isReplaceAll) palette.danger else palette.success,
+                        contentColor = if (isReplaceAll) palette.textPrimary else palette.background
                     ),
                     modifier = Modifier
                         .weight(0.68f)
@@ -545,16 +602,55 @@ fun GitPushSheet(
                         .testTag("confirm_git_push_button")
                 ) {
                     Text(
-                        text = if (isPushing) {
-                            "Đang đẩy (x$concurrency)..."
-                        } else {
-                            "Đẩy $plannedCount file (x$concurrency)"
+                        text = when {
+                            isPushing -> "Đang đẩy (x$concurrency)..."
+                            isReplaceAll -> "Xóa cũ & Đẩy $plannedCount file"
+                            else -> "Đẩy $plannedCount file (x$concurrency)"
                         },
                         fontWeight = FontWeight.Bold
                     )
                 }
             }
         }
+    }
+
+    if (showReplaceConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showReplaceConfirmDialog = false },
+            containerColor = palette.surfaceElevated,
+            title = { Text("Xác nhận xóa sạch kho cũ?") },
+            text = {
+                Text(
+                    text = "Nhánh ${activeProject?.branch ?: "main"} của ${activeProject?.githubOwner.orEmpty()}/${activeProject?.githubRepo.orEmpty()} sẽ được thay thế bằng $plannedCount file hiện tại. Các file cũ khác sẽ không còn trên nhánh này (nhưng vẫn khôi phục được qua lịch sử commit Git).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showReplaceConfirmDialog = false
+                        onConfirmPush(
+                            mode,
+                            selectedPaths,
+                            concurrency,
+                            true,
+                            bypassLimitHeavyFiles,
+                            commitMessage,
+                            GitPushConflictStrategy.REPLACE_ALL
+                        )
+                    },
+                    modifier = Modifier.testTag("confirm_replace_all_push_button")
+                ) {
+                    Text("Xóa cũ & Đẩy mới", color = palette.danger, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showReplaceConfirmDialog = false }) {
+                    Text("Hủy")
+                }
+            }
+        )
     }
 }
 
@@ -564,13 +660,15 @@ private fun SheetOptionChip(
     selected: Boolean,
     enabled: Boolean,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isWarning: Boolean = false
 ) {
     val palette = LocalIdePalette.current
+    val accent = if (isWarning) palette.warning else palette.primaryAccent
     Surface(
-        color = if (selected) palette.primaryAccent.copy(alpha = 0.2f) else palette.surface,
+        color = if (selected) accent.copy(alpha = 0.2f) else palette.surface,
         shape = RoundedCornerShape(999.dp),
-        border = BorderStroke(1.dp, if (selected) palette.primaryAccent else palette.border),
+        border = BorderStroke(1.dp, if (selected) accent else palette.border),
         modifier = modifier
             .minimumInteractiveComponentSize()
             .clickable(enabled = enabled, onClick = onClick)
@@ -582,7 +680,7 @@ private fun SheetOptionChip(
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (selected) palette.primaryAccent else palette.textMuted,
+                color = if (selected) accent else palette.textMuted,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
             )
         }

@@ -1,7 +1,6 @@
 package com.example.ui.runner
 
 import android.Manifest
-import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -10,8 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import android.webkit.WebSettings
-import android.webkit.WebView
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -32,6 +30,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.InstallMobile
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -83,7 +84,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import com.example.core.logparser.LogParser
 import com.example.model.ActionStepInfo
 import com.example.model.ErrorBlock
@@ -106,6 +106,7 @@ fun RunnerScreen(
     onSelectBuildType: (String) -> Unit,
     onStartPipeline: () -> Unit,
     onStopPipeline: () -> Unit,
+    onRefreshLatestRun: () -> Unit,
     onRetryDownloadApk: (archiveDownloadUrl: String, artifactName: String, runHtmlUrl: String?) -> Unit,
     onSelectLogFilter: (LogFilter) -> Unit,
     onSetRangeAnchor: (Int?) -> Unit,
@@ -235,6 +236,10 @@ fun RunnerScreen(
                 state = state,
                 onStartPipeline = handleStartWithPermission,
                 onStopPipeline = onStopPipeline,
+                onCopyFailure = { text ->
+                    copyToClipboard(context, "lỗi build", text)
+                },
+                onSendFailureToAi = onSendErrorToAi,
                 onInstallApk = { apkPath ->
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                         !context.packageManager.canRequestPackageInstalls()
@@ -308,51 +313,153 @@ fun RunnerScreen(
                 }
             }
 
-            // Selectable Log Viewer
-            if (state.logLines.isNotEmpty()) {
-                Surface(
-                    color = palette.background,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 220.dp, max = 460.dp)
-                ) {
-                    if (filteredLines.size <= 3000) {
-                        SingleAnnotatedLogViewer(lines = filteredLines)
-                    } else {
-                        LargeLogWebView(lines = filteredLines)
-                    }
-                }
-            } else if (state.pipelineState is PipelineState.Idle) {
-                Surface(
-                    color = palette.surface,
-                    shape = MaterialTheme.shapes.medium,
-                    border = BorderStroke(1.dp, palette.border),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+            // Dedicated Live Build Progress & Error Log Console (always visible)
+            val failedPipeline = state.pipelineState as? PipelineState.Failed
+            val consoleHasContent = state.logLines.isNotEmpty() || failedPipeline != null
+            Surface(
+                color = palette.surface,
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(
+                    1.dp,
+                    if (failedPipeline != null) palette.danger.copy(alpha = 0.7f) else palette.border
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text(
-                            text = "Sẵn sàng biên dịch trên GitHub Actions",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = palette.textPrimary
-                        )
-                        Text(
-                            text = "Bấm Build để đồng bộ delta SHA-1 lên repo, biên dịch APK hỗ trợ NDK .so và xem log tại đây.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = palette.textMuted
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val dotColor = when (state.pipelineState) {
+                                is PipelineState.Failed -> palette.danger
+                                is PipelineState.ReadyToInstall -> palette.success
+                                is PipelineState.Syncing,
+                                is PipelineState.Building,
+                                is PipelineState.DownloadingApk,
+                                is PipelineState.CloudRunning -> palette.primaryAccent
+                                else -> palette.textMuted
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(dotColor, CircleShape)
+                            )
+                            Text(
+                                text = "Tiến trình & Log Git (${state.logLines.size} dòng)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = palette.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onRefreshLatestRun,
+                                modifier = Modifier.testTag("refresh_github_run_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Refresh,
+                                    contentDescription = "Tải trạng thái & log build gần nhất từ GitHub",
+                                    tint = palette.primaryAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                            if (consoleHasContent) {
+                                IconButton(
+                                    onClick = {
+                                        val payload = when {
+                                            state.logLines.isNotEmpty() -> state.logLines.joinToString("\n") { it.text }
+                                            failedPipeline != null -> buildString {
+                                                appendLine("[${failedPipeline.stage}] ${failedPipeline.errorSummary}")
+                                                if (failedPipeline.fullLog.isNotBlank()) appendLine(failedPipeline.fullLog)
+                                                if (!failedPipeline.githubJobUrl.isNullOrBlank()) appendLine("GitHub: ${failedPipeline.githubJobUrl}")
+                                            }.trim()
+                                            else -> ""
+                                        }
+                                        if (payload.isNotBlank()) {
+                                            copyToClipboard(context, "log GitHub", payload)
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("console_copy_all_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ContentCopy,
+                                        contentDescription = "Copy toàn bộ log biên dịch",
+                                        tint = palette.textPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = palette.border)
+
+                    if (state.logLines.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.background)
+                                .heightIn(min = 180.dp, max = 440.dp)
+                        ) {
+                            if (filteredLines.size <= 3000) {
+                                SingleAnnotatedLogViewer(lines = filteredLines)
+                            } else {
+                                LargeLogWebView(lines = filteredLines)
+                            }
+                        }
+                    } else if (failedPipeline != null) {
+                        SelectionContainer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(palette.errorBlockBg)
+                                .padding(12.dp)
+                        ) {
+                            Text(
+                                text = "[${failedPipeline.stage}] ${failedPipeline.errorSummary}\n${failedPipeline.fullLog}".trim(),
+                                style = TerminalLogTextStyle,
+                                color = palette.danger
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Chưa có log biên dịch. Bấm Build để xem tiến trình trực tiếp tại đây, hoặc tải lần build gần nhất trên GitHub.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = palette.textMuted
+                            )
+                            OutlinedButton(
+                                onClick = onRefreshLatestRun,
+                                border = BorderStroke(1.dp, palette.primaryAccent),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("check_latest_github_build_button")
+                            ) {
+                                Icon(Icons.Outlined.Refresh, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Kiểm tra build gần nhất trên Git", color = palette.primaryAccent, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
                     }
                 }
             }
         }
 
         // Sticky 2-Row Smart Copy Action Bar
-        if (state.logLines.isNotEmpty() || state.errorBlocks.isNotEmpty()) {
+        if (state.logLines.isNotEmpty() || state.errorBlocks.isNotEmpty() || state.pipelineState is PipelineState.Failed) {
             HorizontalDivider(thickness = 1.dp, color = palette.border)
             Surface(
                 color = palette.surface,
@@ -399,13 +506,22 @@ fun RunnerScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val failedPayload = (state.pipelineState as? PipelineState.Failed)?.let { f ->
+                            buildString {
+                                appendLine("[${f.stage}] ${f.errorSummary}")
+                                if (f.fullLog.isNotBlank() && f.fullLog != f.errorSummary) appendLine(f.fullLog)
+                                if (!f.githubJobUrl.isNullOrBlank()) appendLine("GitHub: ${f.githubJobUrl}")
+                            }.trim()
+                        }.orEmpty()
                         Button(
                             onClick = {
                                 val errPayload = LogParser.formatAllErrorBlocks(state.errorBlocks, githubRunUrl)
                                 copyToClipboard(
                                     context,
-                                    "Red Errors",
-                                    errPayload.ifBlank { filteredLines.joinToString("\n") { it.text } }
+                                    "lỗi đỏ",
+                                    errPayload
+                                        .ifBlank { failedPayload }
+                                        .ifBlank { filteredLines.joinToString("\n") { it.text } }
                                 )
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -418,7 +534,10 @@ fun RunnerScreen(
                         ) {
                             Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Copy lỗi đỏ (${state.errorBlocks.size})", style = MaterialTheme.typography.labelMedium)
+                            Text(
+                                text = if (state.errorBlocks.isNotEmpty()) "Copy lỗi đỏ (${state.errorBlocks.size})" else "Copy lỗi",
+                                style = MaterialTheme.typography.labelMedium
+                            )
                         }
 
                         Box {
@@ -584,12 +703,23 @@ private fun HeroPipelineCard(
     state: IdeUiState,
     onStartPipeline: () -> Unit,
     onStopPipeline: () -> Unit,
+    onCopyFailure: (String) -> Unit,
+    onSendFailureToAi: (String) -> Unit,
     onInstallApk: (String) -> Unit,
     onRetryDownloadApk: (archiveDownloadUrl: String, artifactName: String, runHtmlUrl: String?) -> Unit,
     onOpenUrl: (String) -> Unit
 ) {
     val palette = LocalIdePalette.current
     val p = state.pipelineState
+
+    val failedStageIndex = if (p is PipelineState.Failed) {
+        when {
+            p.stage.contains("Đồng bộ", ignoreCase = true) || p.stage.contains("sync", ignoreCase = true) -> 0
+            p.stage.contains("Tải", ignoreCase = true) || p.stage.contains("Artifact", ignoreCase = true) -> 2
+            p.stage.contains("Cloud", ignoreCase = true) || p.stage.contains("Spawndroid", ignoreCase = true) -> 3
+            else -> 1
+        }
+    } else -1
 
     val activeStageIndex = when (p) {
         is PipelineState.Idle -> -1
@@ -599,7 +729,7 @@ private fun HeroPipelineCard(
         is PipelineState.ReadyToInstall -> 3
         is PipelineState.CloudRunning -> 3
         is PipelineState.CloudFinished -> 3
-        is PipelineState.Failed -> 1
+        is PipelineState.Failed -> failedStageIndex
     }
 
     val isRunning = p is PipelineState.Syncing || p is PipelineState.Building ||
@@ -681,9 +811,13 @@ private fun HeroPipelineCard(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 stepLabels.forEachIndexed { idx, label ->
-                    val done = activeStageIndex > idx || p is PipelineState.ReadyToInstall || p is PipelineState.CloudFinished
+                    val failed = p is PipelineState.Failed && idx == failedStageIndex
+                    val done = if (p is PipelineState.Failed) {
+                        idx < failedStageIndex
+                    } else {
+                        activeStageIndex > idx || p is PipelineState.ReadyToInstall || p is PipelineState.CloudFinished
+                    }
                     val active = activeStageIndex == idx && isRunning
-                    val failed = p is PipelineState.Failed && idx == 1
                     val barColor = when {
                         failed -> palette.danger
                         done -> palette.success
@@ -750,6 +884,42 @@ private fun HeroPipelineCard(
                             text = if (state.runMode == RunMode.LOCAL_INSTALL) "Build & Xuất Artifact" else "Build & Test Cloud",
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+
+            if (p is PipelineState.Failed) {
+                val failureCopyText = buildString {
+                    appendLine("[${p.stage}] ${p.errorSummary}")
+                    if (p.fullLog.isNotBlank() && p.fullLog != p.errorSummary) appendLine(p.fullLog)
+                    if (!p.githubJobUrl.isNullOrBlank()) appendLine("GitHub: ${p.githubJobUrl}")
+                }.trim()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = { onCopyFailure(failureCopyText) },
+                        border = BorderStroke(1.dp, palette.danger),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("hero_copy_failure_button")
+                    ) {
+                        Icon(Icons.Outlined.ContentCopy, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Copy lỗi gửi ngay", color = palette.danger, style = MaterialTheme.typography.labelMedium)
+                    }
+                    OutlinedButton(
+                        onClick = { onSendFailureToAi(failureCopyText) },
+                        border = BorderStroke(1.dp, palette.aiAccent),
+                        modifier = Modifier
+                            .height(48.dp)
+                            .testTag("hero_ai_fix_failure_button")
+                    ) {
+                        Icon(Icons.Outlined.AutoAwesome, contentDescription = null, tint = palette.aiAccent, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("AI sửa", color = palette.aiAccent, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1034,59 +1204,34 @@ private fun SingleAnnotatedLogViewer(lines: List<LogLine>) {
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun LargeLogWebView(lines: List<LogLine>) {
-    val htmlContent = remember(lines) {
-        val escaped = lines.joinToString("\n") { line ->
-            val cls = when (line.level) {
-                LogLevel.ERROR -> "err"
-                LogLevel.WARNING -> "warn"
-                LogLevel.SECTION -> "sec"
-                LogLevel.INFO -> "info"
-            }
-            val safe = line.text
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-            "<span class=\"$cls\">${line.index + 1}  $safe</span>"
-        }
-        """
-        <!DOCTYPE html>
-        <html><head><style>
-        body { margin: 0; padding: 10px; background: #0D1117; color: #E6EDF3; font-family: monospace; font-size: 11.5px; line-height: 1.45; }
-        pre { margin: 0; user-select: text; -webkit-user-select: text; white-space: pre; }
-        .err { color: #F85149; } .warn { color: #D29922; } .sec { color: #58A6FF; } .info { color: #E6EDF3; }
-        </style></head><body><pre>$escaped</pre></body></html>
-        """.trimIndent()
-    }
-
-    AndroidView(
-        modifier = Modifier.fillMaxSize(),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.apply {
-                    javaScriptEnabled = false
-                    allowFileAccess = false
-                    allowContentAccess = false
-                    cacheMode = WebSettings.LOAD_NO_CACHE
+    val palette = LocalIdePalette.current
+    SelectionContainer {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(palette.background)
+                .horizontalScroll(rememberScrollState())
+                .padding(10.dp)
+                .testTag("large_native_log_viewer")
+        ) {
+            items(lines, key = { it.index }) { line ->
+                val color = when (line.level) {
+                    LogLevel.ERROR -> palette.danger
+                    LogLevel.WARNING -> palette.warning
+                    LogLevel.SECTION -> palette.primaryAccent
+                    LogLevel.INFO -> palette.textPrimary
                 }
-                setBackgroundColor(android.graphics.Color.parseColor("#0D1117"))
-                tag = htmlContent
-                loadDataWithBaseURL("https://localhost/", htmlContent, "text/html", "UTF-8", null)
+                Text(
+                    text = "${line.index + 1}  ${line.text}",
+                    style = TerminalLogTextStyle,
+                    color = color,
+                    softWrap = false
+                )
             }
-        },
-        update = { webView ->
-            if (webView.tag != htmlContent) {
-                webView.tag = htmlContent
-                webView.loadDataWithBaseURL("https://localhost/", htmlContent, "text/html", "UTF-8", null)
-            }
-        },
-        onRelease = { webView ->
-            webView.stopLoading()
-            webView.destroy()
         }
-    )
+    }
 }
 
 @Composable
@@ -1116,6 +1261,7 @@ private fun LogFilterChip(
 private fun copyToClipboard(context: Context, label: String, text: String) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     cm.setPrimaryClip(ClipData.newPlainText(label, text))
+    Toast.makeText(context, "Đã copy $label", Toast.LENGTH_SHORT).show()
 }
 
 private fun openExternalUrl(context: Context, url: String) {

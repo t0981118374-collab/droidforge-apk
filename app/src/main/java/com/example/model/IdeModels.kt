@@ -14,6 +14,8 @@ enum class ConnectionStatus { UNTESTED, TESTING, CONNECTED, FAILED }
 
 enum class GitPushMode { VERSION_JSON_DIFF, SELECTED_FILES, ALL_FILES }
 
+enum class GitPushConflictStrategy { MERGE_OVERWRITE, REPLACE_ALL }
+
 data class LogLine(
     val index: Int,
     val text: String,
@@ -243,6 +245,8 @@ data class IdeUiState(
     val vaultKeys: VaultKeysState = VaultKeysState(),
     val githubRepos: List<GitHubRepoSummary> = emptyList(),
     val isLoadingRepos: Boolean = false,
+    val isCreatingRepo: Boolean = false,
+    val createRepoError: String? = null,
     val isCloningRepo: Boolean = false,
     val showGitPushSheet: Boolean = false,
     val isLoadingVersionDiff: Boolean = false,
@@ -251,6 +255,8 @@ data class IdeUiState(
     val aiBackgroundModeEnabled: Boolean = true,
     val hasBundledSelfSource: Boolean = false,
     val selfSourceFileCount: Int = 0,
+    val showWelcomeScreen: Boolean = true,
+    val isBootstrappingProjects: Boolean = false,
     val statusBanner: String? = null
 )
 

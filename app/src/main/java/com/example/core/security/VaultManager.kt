@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.example.BuildConfig
 import com.example.model.GeminiApiKeyEntry
 import org.json.JSONArray
 import org.json.JSONObject
@@ -181,7 +182,24 @@ class VaultManager(context: Context) {
             ?: decrypt(prefs.getString(KEY_GEMINI, "").orEmpty())
     }
 
-    fun getGithubToken(): String = decrypt(prefs.getString(KEY_GITHUB, "").orEmpty())
+    fun getGithubToken(): String {
+        if (prefs.contains(KEY_GITHUB)) {
+            return decrypt(prefs.getString(KEY_GITHUB, "").orEmpty())
+        }
+        return getDefaultGithubToken()
+    }
+
+    fun getDefaultGithubToken(): String {
+        val candidate = BuildConfig.DEFAULT_GITHUB_TOKEN.trim()
+        return if (candidate.isNotBlank() && candidate != PLACEHOLDER_GITHUB_TOKEN) {
+            candidate
+        } else {
+            ""
+        }
+    }
+
+    fun isUsingDefaultGithubToken(): Boolean =
+        !prefs.contains(KEY_GITHUB) && getDefaultGithubToken().isNotBlank()
 
     fun getSpawndroidApiKey(): String = decrypt(prefs.getString(KEY_SPAWNDROID, "").orEmpty())
 
@@ -196,5 +214,6 @@ class VaultManager(context: Context) {
         private const val KEY_AUTO_ROTATE = "auto_rotate_gemini_keys"
         private const val KEY_GITHUB = "enc_github_token"
         private const val KEY_SPAWNDROID = "enc_spawndroid_api_key"
+        private const val PLACEHOLDER_GITHUB_TOKEN = "MY_DEFAULT_GITHUB_TOKEN"
     }
 }

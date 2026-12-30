@@ -27,10 +27,15 @@ import java.util.zip.ZipOutputStream
 class WorkspaceManager(private val context: Context) {
 
     companion object {
+        const val STARTER_PROJECT_ID = "proj_ndk_starter"
         const val SELF_HOST_PROJECT_ID = "proj_droidforge_self"
         const val SELF_HOST_ASSET_NAME = "droidforge_self_source.zip"
+        private const val PREFS_NAME = "droidforge_session"
+        private const val KEY_LAST_ACTIVE_PROJECT_ID = "last_active_project_id"
+        private const val KEY_DEFAULT_PROJECTS_INITIALIZED = "default_projects_initialized"
     }
 
+    private val sessionPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val workspacesRoot: File = File(context.filesDir, "workspaces").apply { mkdirs() }
     private val projectsMetaFile: File = File(workspacesRoot, "projects.json")
 
@@ -38,6 +43,105 @@ class WorkspaceManager(private val context: Context) {
         "so", "jar", "png", "jpg", "jpeg", "webp", "apk", "aab", "dex", "aar", "o", "a", "zip", "ttf", "otf"
     )
     private val dimmedFolders = setOf("build", ".gradle", ".git", ".ai_history", ".idea")
+
+    fun getLastActiveProjectId(): String? =
+        sessionPrefs.getString(KEY_LAST_ACTIVE_PROJECT_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun setLastActiveProjectId(projectId: String?) {
+        sessionPrefs.edit().apply {
+            if (projectId.isNullOrBlank()) {
+                remove(KEY_LAST_ACTIVE_PROJECT_ID)
+            } else {
+                putString(KEY_LAST_ACTIVE_PROJECT_ID, projectId)
+            }
+        }.commit()
+    }
+
+    fun hasInitializedDefaultProjects(): Boolean =
+        sessionPrefs.getBoolean(KEY_DEFAULT_PROJECTS_INITIALIZED, false)
+
+    private fun markDefaultProjectsInitialized() {
+        sessionPrefs.edit().putBoolean(KEY_DEFAULT_PROJECTS_INITIALIZED, true).commit()
+    }
+
+    /**
+     * Initializes the app's default workspace list once:
+     * DroidForge Self-Host (bundled source code) becomes the first default project.
+     * If the user later deletes it, it will NOT be forcibly recreated on restart.
+     */
+    fun ensureDefaultProjects(): List<ProjectConfig> {
+        val existing = loadProjects()
+        if (hasInitializedDefaultProjects()) {
+            return existing
+        }
+        if (existing.isNotEmpty()) {
+            // Upgrade path for existing installs: ensure Self-Host exists once at the front if missing
+            val selfHost = if (hasBundledSelfSource() && existing.none { it.id == SELF_HOST_PROJECT_ID }) {
+                extractSelfHostEntry(existing, prepend = true)
+            } else {
+                existing
+            }
+            markDefaultProjectsInitialized()
+            return selfHost
+        }
+
+        val initial = if (hasBundledSelfSource()) {
+            extractSelfHostEntry(emptyList(), prepend = true)
+        } else {
+            ensureStarterProject()
+        }
+        markDefaultProjectsInitialized()
+        return initial
+    }
+
+    private fun extractSelfHostEntry(existing: List<ProjectConfig>, prepend: Boolean): List<ProjectConfig> {
+        val config = ProjectConfig(
+            id = SELF_HOST_PROJECT_ID,
+            name = "DroidForge Self-Host",
+            packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
+            githubOwner = "",
+            githubRepo = "droidforge",
+            branch = "main",
+            lastModifiedMillis = System.currentTimeMillis()
+        )
+        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
+        if (extracted <= 0) return existing
+        val updated = if (prepend) listOf(config) + existing else existing + config
+        saveProjects(updated)
+        return updated
+    }
+
+    fun ensureStarterTemplateProject(): ProjectConfig {
+        val existing = loadProjects()
+        existing.firstOrNull { it.id == STARTER_PROJECT_ID }?.let { return it }
+        val starter = ProjectConfig(
+            id = STARTER_PROJECT_ID,
+            name = "NDK Vision Starter",
+            packageName = "com.example.ndkvision",
+            githubOwner = "your-github-user",
+            githubRepo = "ndk-vision-starter",
+            branch = "main",
+            lastModifiedMillis = System.currentTimeMillis()
+        )
+        val root = projectDir(STARTER_PROJECT_ID).apply { mkdirs() }
+        writeStarterFiles(root)
+        syncVersionJson(STARTER_PROJECT_ID)
+        saveProjects(existing + starter)
+        return starter
+    }
+
+    fun deleteProject(projectId: String): Boolean {
+        val existing = loadProjects()
+        val target = existing.firstOrNull { it.id == projectId }
+        val dir = projectDir(projectId)
+        val deletedDir = if (dir.exists()) dir.deleteRecursively() else true
+        val remaining = existing.filterNot { it.id == projectId }
+        saveProjects(remaining)
+        if (getLastActiveProjectId() == projectId) {
+            setLastActiveProjectId(null)
+        }
+        return (target != null) && deletedDir
+    }
 
     fun ensureStarterProject(): List<ProjectConfig> {
         val existing = loadProjects()

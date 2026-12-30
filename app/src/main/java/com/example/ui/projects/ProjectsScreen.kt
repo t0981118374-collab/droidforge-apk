@@ -1,6 +1,7 @@
 package com.example.ui.projects
 
 import android.Manifest
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -32,11 +33,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ExitToApp
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.Key
@@ -103,6 +106,8 @@ fun ProjectsScreen(
     onCreateEmptyAndClone: (name: String, packageName: String, owner: String, repo: String, branch: String) -> Unit,
     onFetchGitHubRepos: () -> Unit,
     onAssignGitHubRepo: (GitHubRepoSummary) -> Unit,
+    onCreateGitHubRepo: (name: String, description: String, isPrivate: Boolean, onSuccess: () -> Unit) -> Unit,
+    onClearCreateRepoError: () -> Unit,
     onUpdateActiveRepo: (owner: String, repo: String, branch: String) -> Unit,
     onSetProjectPreferredAi: (model: String, keyId: String?) -> Unit,
     onOpenGitPushSheet: () -> Unit,
@@ -119,6 +124,8 @@ fun ProjectsScreen(
     onToggleAiBackgroundMode: () -> Unit,
     onOpenSelfHost: () -> Unit,
     onRestoreSelfHost: () -> Unit,
+    onExitProject: () -> Unit,
+    onDeleteProject: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalIdePalette.current
@@ -129,7 +136,9 @@ fun ProjectsScreen(
     var showNewProjectDialog by remember { mutableStateOf(false) }
     var showCloneProjectDialog by remember { mutableStateOf(false) }
     var showRepoPickerDialog by remember { mutableStateOf(false) }
+    var showCreateRepoDialog by remember { mutableStateOf(false) }
     var showAddGeminiKeyDialog by remember { mutableStateOf(false) }
+    var pendingDeleteProject by remember { mutableStateOf<ProjectConfig?>(null) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
     var keyDropdownExpanded by remember { mutableStateOf(false) }
 
@@ -215,16 +224,34 @@ fun ProjectsScreen(
                 style = MaterialTheme.typography.titleLarge,
                 color = palette.textPrimary
             )
-            Button(
-                onClick = { showNewProjectDialog = true },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
-                modifier = Modifier
-                    .height(48.dp)
-                    .testTag("new_project_button")
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Dự án mới")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = onExitProject,
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("projects_exit_to_hub_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Outlined.ExitToApp,
+                        contentDescription = "Thoát về màn hình chọn dự án",
+                        tint = palette.textPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Thoát", color = palette.textPrimary)
+                }
+                Button(
+                    onClick = { showNewProjectDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("new_project_button")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Mới")
+                }
             }
         }
 
@@ -304,7 +331,8 @@ fun ProjectsScreen(
             ProjectItemCard(
                 project = project,
                 selected = selected,
-                onClick = { onSelectProject(project.id) }
+                onClick = { onSelectProject(project.id) },
+                onDeleteClick = { pendingDeleteProject = project }
             )
         }
 
@@ -328,9 +356,14 @@ fun ProjectsScreen(
                         Text(
                             text = "Kho Git & Đồng bộ (${activeProject.name})",
                             style = MaterialTheme.typography.titleSmall,
-                            color = palette.textPrimary,
-                            modifier = Modifier.weight(1f)
+                            color = palette.textPrimary
                         )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         OutlinedButton(
                             onClick = {
                                 if (state.githubRepos.isEmpty()) onFetchGitHubRepos()
@@ -338,12 +371,28 @@ fun ProjectsScreen(
                             },
                             border = BorderStroke(1.dp, palette.primaryAccent),
                             modifier = Modifier
+                                .weight(1f)
                                 .height(48.dp)
                                 .testTag("pick_github_repo_button")
                         ) {
                             Icon(Icons.Outlined.Source, contentDescription = null, tint = palette.primaryAccent, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
                             Text("Chọn kho Git", color = palette.primaryAccent, style = MaterialTheme.typography.labelMedium)
+                        }
+                        Button(
+                            onClick = {
+                                onClearCreateRepoError()
+                                showCreateRepoDialog = true
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("create_github_repo_button")
+                        ) {
+                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Tạo kho mới", style = MaterialTheme.typography.labelMedium)
                         }
                     }
 
@@ -742,6 +791,7 @@ fun ProjectsScreen(
                     onValueChange = { githubInput = it },
                     status = state.vaultKeys.githubStatus,
                     statusMessage = state.vaultKeys.githubMessage,
+                    helperText = "Có thể dán nhanh hoặc thay đổi bất kỳ lúc nào rồi bấm Lưu & Mã hóa Token.",
                     onTestClick = {
                         onSavePlatformTokens(githubInput, spawndroidInput)
                         onTestGithub()
@@ -807,11 +857,42 @@ fun ProjectsScreen(
             repos = state.githubRepos,
             isLoading = state.isLoadingRepos,
             onRefresh = onFetchGitHubRepos,
+            onOpenCreateRepo = {
+                showRepoPickerDialog = false
+                onClearCreateRepoError()
+                showCreateRepoDialog = true
+            },
             onSelect = { repo ->
                 showRepoPickerDialog = false
                 onAssignGitHubRepo(repo)
             },
             onDismiss = { showRepoPickerDialog = false }
+        )
+    }
+
+    if (showCreateRepoDialog) {
+        val suggestedName = remember(activeProject?.name) {
+            (activeProject?.name ?: "droidforge-app")
+                .lowercase()
+                .replace(Regex("[^a-z0-9._-]+"), "-")
+                .trim('-')
+                .ifBlank { "droidforge-app" }
+        }
+        CreateGitHubRepoDialog(
+            suggestedName = suggestedName,
+            isCreating = state.isCreatingRepo,
+            errorMessage = state.createRepoError,
+            onDismiss = {
+                if (!state.isCreatingRepo) {
+                    onClearCreateRepoError()
+                    showCreateRepoDialog = false
+                }
+            },
+            onCreate = { name, desc, isPrivate ->
+                onCreateGitHubRepo(name, desc, isPrivate) {
+                    showCreateRepoDialog = false
+                }
+            }
         )
     }
 
@@ -825,13 +906,48 @@ fun ProjectsScreen(
             }
         )
     }
+
+    pendingDeleteProject?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteProject = null },
+            containerColor = palette.surfaceElevated,
+            title = { Text("Xóa dự án?") },
+            text = {
+                val extra = if (target.id == com.example.data.workspace.WorkspaceManager.SELF_HOST_PROJECT_ID) {
+                    " Bạn vẫn có thể khôi phục lại mã nguồn DroidForge từ APK sau này."
+                } else ""
+                Text(
+                    text = "Bạn có chắc muốn xóa dự án \"${target.name}\" cùng toàn bộ file bên trong?$extra",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeleteProject = null
+                        onDeleteProject(target.id)
+                    },
+                    modifier = Modifier.testTag("projects_confirm_delete_project_button")
+                ) {
+                    Text("Xóa dự án", color = palette.danger)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteProject = null }) {
+                    Text("Hủy")
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun ProjectItemCard(
     project: ProjectConfig,
     selected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onDeleteClick: () -> Unit
 ) {
     val palette = LocalIdePalette.current
     val dateStr = remember(project.lastModifiedMillis) {
@@ -888,12 +1004,26 @@ private fun ProjectItemCard(
                     color = palette.textMuted
                 )
             }
-            if (selected) {
-                Icon(
-                    imageVector = Icons.Outlined.CheckCircle,
-                    contentDescription = "Dự án đang mở",
-                    tint = palette.success
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (selected) {
+                    Icon(
+                        imageVector = Icons.Outlined.CheckCircle,
+                        contentDescription = "Dự án đang mở",
+                        tint = palette.success,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onDeleteClick,
+                    modifier = Modifier.testTag("delete_project_${project.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = "Xóa dự án ${project.name}",
+                        tint = palette.danger,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }
@@ -907,9 +1037,11 @@ private fun VaultKeyField(
     status: ConnectionStatus,
     statusMessage: String,
     onTestClick: () -> Unit,
-    testTagPrefix: String
+    testTagPrefix: String,
+    helperText: String? = null
 ) {
     val palette = LocalIdePalette.current
+    val context = LocalContext.current
     var visible by remember { mutableStateOf(false) }
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -925,12 +1057,35 @@ private fun VaultKeyField(
                 singleLine = true,
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
                 trailingIcon = {
-                    IconButton(onClick = { visible = !visible }) {
-                        Icon(
-                            imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                            contentDescription = if (visible) "Ẩn khóa" else "Hiện khóa",
-                            tint = palette.textMuted
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clipText = clipboard?.primaryClip
+                                    ?.takeIf { it.itemCount > 0 }
+                                    ?.getItemAt(0)
+                                    ?.coerceToText(context)
+                                    ?.toString()
+                                    ?.trim()
+                                if (!clipText.isNullOrEmpty()) {
+                                    onValueChange(clipText)
+                                }
+                            },
+                            modifier = Modifier.testTag("${testTagPrefix}_paste_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = "Dán từ bộ nhớ tạm",
+                                tint = palette.primaryAccent
+                            )
+                        }
+                        IconButton(onClick = { visible = !visible }) {
+                            Icon(
+                                imageVector = if (visible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                contentDescription = if (visible) "Ẩn khóa" else "Hiện khóa",
+                                tint = palette.textMuted
+                            )
+                        }
                     }
                 },
                 modifier = Modifier
@@ -952,6 +1107,14 @@ private fun VaultKeyField(
                     Text("Test", style = MaterialTheme.typography.labelMedium)
                 }
             }
+        }
+
+        if (!helperText.isNullOrBlank()) {
+            Text(
+                text = helperText,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.textMuted
+            )
         }
 
         if (status != ConnectionStatus.UNTESTED) {
@@ -1286,6 +1449,7 @@ private fun GitHubRepoPickerDialog(
     repos: List<GitHubRepoSummary>,
     isLoading: Boolean,
     onRefresh: () -> Unit,
+    onOpenCreateRepo: () -> Unit,
     onSelect: (GitHubRepoSummary) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1296,6 +1460,19 @@ private fun GitHubRepoPickerDialog(
         title = { Text("Chọn kho GitHub") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = onOpenCreateRepo,
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("picker_create_github_repo_button")
+                ) {
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Tạo kho GitHub mới")
+                }
+
                 if (isLoading) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(16.dp),
@@ -1305,12 +1482,17 @@ private fun GitHubRepoPickerDialog(
                     }
                 } else if (repos.isEmpty()) {
                     Text(
-                        text = "Chưa có danh sách repo. Kiểm tra GITHUB_TOKEN trong Vault và bấm Tải lại.",
+                        text = "Chưa có danh sách repo. Bấm \"Tạo kho GitHub mới\" ở trên hoặc kiểm tra GITHUB_TOKEN rồi bấm Tải lại.",
                         style = MaterialTheme.typography.bodySmall,
                         color = palette.textMuted
                     )
                 } else {
-                    LazyColumn(modifier = Modifier.heightIn(max = 280.dp)) {
+                    Text(
+                        text = "Hoặc chọn kho có sẵn (khi đẩy mặc định sẽ gộp & ghi đè file trùng tên):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textMuted
+                    )
+                    LazyColumn(modifier = Modifier.heightIn(max = 260.dp)) {
                         items(repos, key = { it.id }) { repo ->
                             Surface(
                                 color = palette.background,
@@ -1345,6 +1527,118 @@ private fun GitHubRepoPickerDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Đóng") }
+        }
+    )
+}
+
+@Composable
+private fun CreateGitHubRepoDialog(
+    suggestedName: String,
+    isCreating: Boolean,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onCreate: (name: String, description: String, isPrivate: Boolean) -> Unit
+) {
+    val palette = LocalIdePalette.current
+    var name by remember { mutableStateOf(suggestedName) }
+    var description by remember { mutableStateOf("Created with DroidForge") }
+    var isPrivate by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceElevated,
+        title = { Text("Tạo kho GitHub mới") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Tự tạo nhánh main kèm commit khởi tạo để đẩy mã ngay. Nếu trùng tên với kho cũ, hệ thống sẽ báo lỗi để bạn chọn kho cũ hoặc đổi tên khác.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.textMuted
+                )
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    enabled = !isCreating,
+                    label = { Text("Tên kho (VD: my-android-app)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("create_repo_name_input")
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { description = it },
+                    enabled = !isCreating,
+                    label = { Text("Mô tả (tuỳ chọn)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isPrivate) "Kho riêng tư (Private)" else "Kho công khai (Public)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textPrimary
+                        )
+                        Text(
+                            text = if (isPrivate) "Chỉ mình bạn và token truy cập được" else "Mọi người đều có thể xem mã nguồn",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textMuted
+                        )
+                    }
+                    Switch(
+                        checked = isPrivate,
+                        enabled = !isCreating,
+                        onCheckedChange = { isPrivate = it },
+                        modifier = Modifier.testTag("create_repo_private_switch")
+                    )
+                }
+                if (!errorMessage.isNullOrBlank()) {
+                    Surface(
+                        color = palette.danger.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.6f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorMessage,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.danger,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onCreate(name, description, isPrivate) },
+                enabled = !isCreating && name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = palette.primaryAccent),
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("confirm_create_github_repo_button")
+            ) {
+                if (isCreating) {
+                    CircularProgressIndicator(strokeWidth = 2.dp, color = palette.background, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Đang tạo...")
+                } else {
+                    Text("Tạo kho")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isCreating
+            ) {
+                Text("Hủy")
+            }
         }
     )
 }

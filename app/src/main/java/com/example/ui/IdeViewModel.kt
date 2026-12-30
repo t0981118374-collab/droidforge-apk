@@ -19,11 +19,14 @@ import com.example.model.ConnectionStatus
 import com.example.model.FunctionCallChip
 import com.example.model.GeminiApiKeyEntry
 import com.example.model.GitHubRepoSummary
+import com.example.model.GitPushConflictStrategy
 import com.example.model.GitPushMode
 import com.example.model.GitPushProgress
 import com.example.model.IdeTab
 import com.example.model.IdeUiState
 import com.example.model.LogFilter
+import com.example.model.LogLevel
+import com.example.model.LogLine
 import com.example.model.PatchStatus
 import com.example.model.PipelineState
 import com.example.model.ProjectConfig
@@ -60,17 +63,19 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     private var lastRemoteVersionJson: String? = null
 
     init {
-        val projects = workspace.ensureStarterProject()
-        val first = projects.first()
-        workspace.syncVersionJson(first.id)
         val savedGeminiKeys = vault.getGeminiKeys()
-        val preferredKeyEntry = first.preferredGeminiKeyId?.let { prefId ->
-            savedGeminiKeys.firstOrNull { it.id == prefId }
+        val existingProjects = workspace.loadProjects()
+        val lastActiveId = workspace.getLastActiveProjectId()
+        val restoredProject = lastActiveId?.let { id ->
+            existingProjects.firstOrNull { it.id == id }
         }
-        val activeKeyId = preferredKeyEntry?.id ?: vault.getActiveGeminiKeyId()
-        val activeKeyValue = preferredKeyEntry?.apiKey ?: vault.getGeminiApiKey()
-        if (preferredKeyEntry != null) {
-            vault.saveGeminiKeys(savedGeminiKeys, preferredKeyEntry.id)
+        val activeKeyId = restoredProject?.preferredGeminiKeyId?.let { prefId ->
+            savedGeminiKeys.firstOrNull { it.id == prefId }?.id
+        } ?: vault.getActiveGeminiKeyId()
+        val activeKeyEntry = savedGeminiKeys.firstOrNull { it.id == activeKeyId }
+        val activeKeyValue = activeKeyEntry?.apiKey ?: vault.getGeminiApiKey()
+        if (restoredProject?.preferredGeminiKeyId != null && activeKeyEntry != null) {
+            vault.saveGeminiKeys(savedGeminiKeys, activeKeyEntry.id)
         }
         val keys = VaultKeysState(
             geminiKey = activeKeyValue,
@@ -80,13 +85,17 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             githubToken = vault.getGithubToken(),
             spawndroidKey = vault.getSpawndroidApiKey()
         )
+        val shouldBootstrapDefaults = !workspace.hasInitializedDefaultProjects()
+
         _uiState.update {
             it.copy(
-                projects = projects,
-                activeProjectId = first.id,
-                activeProjectName = first.name,
-                selectedGeminiModel = first.preferredAiModel,
+                projects = existingProjects,
+                activeProjectId = restoredProject?.id.orEmpty(),
+                activeProjectName = restoredProject?.name.orEmpty(),
+                selectedGeminiModel = restoredProject?.preferredAiModel ?: it.selectedGeminiModel,
                 vaultKeys = keys,
+                showWelcomeScreen = restoredProject == null,
+                isBootstrappingProjects = shouldBootstrapDefaults,
                 chatMessages = listOf(
                     ChatMessage(
                         id = "welcome_msg",
@@ -96,41 +105,37 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        refreshProjectWorkspace(first.id, openDefaultFile = true)
-        initSelfHostedSource()
+        if (restoredProject != null) {
+            workspace.syncVersionJson(restoredProject.id)
+            refreshProjectWorkspace(restoredProject.id, openDefaultFile = true)
+        }
+        bootstrapDefaultProjectsAndMeta()
         if (activeKeyValue.isNotBlank()) {
             refreshAvailableGeminiModels()
         }
     }
 
-    private fun initSelfHostedSource() {
+    private fun bootstrapDefaultProjectsAndMeta() {
         viewModelScope.launch {
-            val hadSelfHostBefore = _uiState.value.projects.any {
-                it.id == WorkspaceManager.SELF_HOST_PROJECT_ID
-            }
-            val (hasAsset, fileCount, ensuredConfig, refreshedProjects) = withContext(Dispatchers.IO) {
+            val (hasAsset, fileCount, projectsList) = withContext(Dispatchers.IO) {
                 val present = workspace.hasBundledSelfSource()
                 val count = if (present) workspace.countBundledSelfSourceFiles() else 0
-                val config = if (present) workspace.ensureSelfHostedProject() else null
-                val list = workspace.loadProjects()
-                Quad(present, count, config, list)
+                val list = workspace.ensureDefaultProjects()
+                Triple(present, count, list)
             }
-            _uiState.update {
-                it.copy(
-                    projects = refreshedProjects,
+            _uiState.update { current ->
+                val activeStillExists = current.activeProjectId.isNotBlank() &&
+                    projectsList.any { it.id == current.activeProjectId }
+                current.copy(
+                    projects = projectsList,
                     hasBundledSelfSource = hasAsset,
                     selfSourceFileCount = fileCount,
-                    statusBanner = if (!hadSelfHostBefore && ensuredConfig != null) {
-                        "Đã giải nén sẵn mã nguồn DroidForge Self-Host ($fileCount file)"
-                    } else {
-                        it.statusBanner
-                    }
+                    isBootstrappingProjects = false,
+                    showWelcomeScreen = if (!activeStillExists) true else current.showWelcomeScreen
                 )
             }
         }
     }
-
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun selectTab(tab: IdeTab) {
         _uiState.update { it.copy(currentTab = tab) }
@@ -685,6 +690,134 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(rangeAnchorLine = lineIndex) }
     }
 
+    private fun appendPipelineLog(
+        text: String,
+        level: LogLevel = LogLevel.INFO,
+        stepName: String = "Pipeline"
+    ) {
+        _uiState.update { s ->
+            val nextIdx = s.logLines.size
+            val updated = s.logLines + LogLine(
+                index = nextIdx,
+                text = text,
+                level = level,
+                stepName = stepName
+            )
+            val blocks = if (level == LogLevel.ERROR) {
+                LogParser.extractErrorBlocks(updated)
+            } else {
+                s.errorBlocks
+            }
+            s.copy(logLines = updated, errorBlocks = blocks)
+        }
+    }
+
+    fun refreshLatestGitHubRun() {
+        val state = _uiState.value
+        val project = state.projects.firstOrNull { it.id == state.activeProjectId } ?: return
+        val ghToken = state.vaultKeys.githubToken
+        if (ghToken.isBlank() || project.githubOwner.isBlank() || project.githubRepo.isBlank()) {
+            _uiState.update {
+                it.copy(statusBanner = "Vui lòng cấu hình GITHUB_TOKEN và kho GitHub trước khi kiểm tra build.")
+            }
+            return
+        }
+        viewModelScope.launch {
+            appendPipelineLog("=== Kiểm tra build gần nhất trên ${project.githubOwner}/${project.githubRepo} (${project.branch}) ===", LogLevel.SECTION, "GitHub Actions")
+            val latestRes = githubClient.findLatestRunId(
+                token = ghToken,
+                owner = project.githubOwner,
+                repo = project.githubRepo,
+                branch = project.branch,
+                event = null
+            )
+            if (latestRes.isFailure) {
+                val msg = latestRes.exceptionOrNull()?.message ?: "Không tìm thấy workflow run"
+                appendPipelineLog("ERROR: $msg", LogLevel.ERROR, "GitHub Actions")
+                return@launch
+            }
+            val (runId, runHtmlUrl) = latestRes.getOrThrow()
+            activeRunId = runId
+            val snapRes = githubClient.getRunSnapshot(ghToken, project.githubOwner, project.githubRepo, runId)
+            if (snapRes.isFailure) {
+                val msg = snapRes.exceptionOrNull()?.message ?: "Không tải được trạng thái run #$runId"
+                appendPipelineLog("ERROR: $msg", LogLevel.ERROR, "GitHub Actions")
+                return@launch
+            }
+            val snap = snapRes.getOrThrow()
+            val firstJob = snap.jobs.firstOrNull()
+            val steps = firstJob?.steps.orEmpty()
+            val currentStep = steps.firstOrNull { it.status == "in_progress" }?.name
+                ?: steps.lastOrNull { it.status == "completed" }?.name
+                ?: "Trạng thái: ${snap.status}"
+
+            _uiState.update { it.copy(actionSteps = steps) }
+            if (snap.status == "completed") {
+                val rawLog = if (firstJob != null) {
+                    githubClient.downloadJobLog(ghToken, project.githubOwner, project.githubRepo, firstJob.jobId)
+                        .getOrDefault("")
+                } else ""
+                val (parsedLines, parsedBlocks) = LogParser.parseRawLog(rawLog)
+                val finalLines = if (parsedLines.isNotEmpty()) {
+                    parsedLines
+                } else {
+                    listOf(LogLine(0, "Run #$runId kết thúc: ${snap.conclusion ?: snap.status}", if (snap.conclusion == "success") LogLevel.INFO else LogLevel.ERROR, "GitHub Actions"))
+                }
+                _uiState.update { it.copy(logLines = finalLines, errorBlocks = parsedBlocks) }
+                if (snap.conclusion == "success") {
+                    val artifacts = githubClient.listArtifacts(ghToken, project.githubOwner, project.githubRepo, runId)
+                        .getOrDefault(emptyList())
+                    val apkArtifact = artifacts.firstOrNull { !it.expired } ?: artifacts.firstOrNull()
+                    _uiState.update {
+                        it.copy(
+                            pipelineState = PipelineState.ReadyToInstall(
+                                artifactName = apkArtifact?.name ?: "app-${state.buildType}-apk",
+                                sizeBytes = apkArtifact?.sizeInBytes ?: 0L,
+                                localApkPath = null,
+                                artifactDownloadUrl = apkArtifact?.archiveDownloadUrl.orEmpty(),
+                                runHtmlUrl = snap.htmlUrl ?: runHtmlUrl
+                            )
+                        )
+                    }
+                } else {
+                    val summary = parsedBlocks.firstOrNull()?.title
+                        ?: "GitHub Actions kết thúc: ${snap.conclusion ?: "failed"}"
+                    _uiState.update {
+                        it.copy(
+                            pipelineState = PipelineState.Failed(
+                                stage = "Build APK (${snap.conclusion ?: "failed"})",
+                                errorSummary = summary,
+                                fullLog = rawLog.ifBlank { summary },
+                                githubJobUrl = firstJob?.htmlUrl ?: snap.htmlUrl ?: runHtmlUrl
+                            )
+                        )
+                    }
+                }
+            } else {
+                appendPipelineLog("Run #$runId đang chạy: $currentStep", LogLevel.INFO, "GitHub Actions")
+                steps.forEach { step ->
+                    val prefix = when {
+                        step.status == "in_progress" -> "→ [Đang chạy]"
+                        step.conclusion == "success" -> "✓ [Xong]"
+                        step.conclusion == "failure" -> "✗ [Lỗi]"
+                        else -> "• [Chờ]"
+                    }
+                    appendPipelineLog("$prefix ${step.number}. ${step.name}", if (step.conclusion == "failure") LogLevel.ERROR else LogLevel.INFO, step.name)
+                }
+                _uiState.update {
+                    it.copy(
+                        pipelineState = PipelineState.Building(
+                            runId = runId,
+                            elapsedSec = 0,
+                            stepLabel = currentStep,
+                            runHtmlUrl = snap.htmlUrl ?: runHtmlUrl
+                        )
+                    )
+                }
+            }
+        }
+    }
+
     fun startBuildPipeline() {
         val state = _uiState.value
         if (state.hasUnsavedChanges && state.activeFilePath != null && !state.isBinaryFile) {
@@ -728,33 +861,49 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            appendPipelineLog("=== Đồng bộ GitHub (${project.githubOwner}/${project.githubRepo}@${project.branch}) ===", LogLevel.SECTION, "Đồng bộ GitHub")
             if (changed.isNotEmpty() || deleted.isNotEmpty()) {
+                appendPipelineLog("Phát hiện ${changed.size} file thay đổi/mới và ${deleted.size} file xóa.", LogLevel.INFO, "Đồng bộ GitHub")
                 val syncRes = githubClient.deltaSyncCommit(
                     token = ghToken,
                     owner = project.githubOwner,
                     repo = project.githubRepo,
                     branch = project.branch,
                     changedFiles = changed,
-                    deletedPaths = deleted
+                    deletedPaths = deleted,
+                    onStatus = { status ->
+                        appendPipelineLog(
+                            text = status,
+                            level = if (status.contains("thử lại") || status.contains("vừa thay đổi")) LogLevel.WARNING else LogLevel.INFO,
+                            stepName = "Đồng bộ GitHub"
+                        )
+                    }
                 )
                 if (syncRes.isFailure) {
                     val msg = syncRes.exceptionOrNull()?.message ?: "Delta Sync thất bại"
+                    val fullErr = "Repo: ${project.githubOwner}/${project.githubRepo} (${project.branch})\nLỗi đồng bộ GitHub: $msg"
+                    appendPipelineLog(msg, LogLevel.ERROR, "Đồng bộ GitHub")
                     _uiState.update {
                         it.copy(
                             pipelineState = PipelineState.Failed(
                                 stage = "Đồng bộ GitHub",
                                 errorSummary = msg,
-                                fullLog = msg,
-                                githubJobUrl = null
+                                fullLog = fullErr,
+                                githubJobUrl = "https://github.com/${project.githubOwner}/${project.githubRepo}/tree/${project.branch}"
                             )
                         )
                     }
                     return@launch
                 }
+                val commitSha = syncRes.getOrDefault("")
+                appendPipelineLog("Đã đồng bộ thành công lên branch ${project.branch} (commit $commitSha).", LogLevel.INFO, "Đồng bộ GitHub")
                 workspace.markSynced(project.id)
+            } else {
+                appendPipelineLog("Không có thay đổi cục bộ mới, bỏ qua bước đồng bộ.", LogLevel.INFO, "Đồng bộ GitHub")
             }
 
             val runSpawndroid = state.runMode == RunMode.SPAWNDROID_CLOUD
+            appendPipelineLog("=== Kích hoạt Workflow build-and-test.yml (build_type=${state.buildType}) ===", LogLevel.SECTION, "Kích hoạt Workflow")
             val dispatchRes = githubClient.triggerWorkflow(
                 token = ghToken,
                 owner = project.githubOwner,
@@ -765,18 +914,20 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
             if (dispatchRes.isFailure) {
                 val msg = dispatchRes.exceptionOrNull()?.message ?: "Không kích hoạt được workflow"
+                appendPipelineLog(msg, LogLevel.ERROR, "Kích hoạt Workflow")
                 _uiState.update {
                     it.copy(
                         pipelineState = PipelineState.Failed(
                             stage = "Kích hoạt Workflow",
                             errorSummary = msg,
-                            fullLog = msg,
-                            githubJobUrl = null
+                            fullLog = "Repo: ${project.githubOwner}/${project.githubRepo} (${project.branch})\n$msg",
+                            githubJobUrl = "https://github.com/${project.githubOwner}/${project.githubRepo}/actions"
                         )
                     )
                 }
                 return@launch
             }
+            appendPipelineLog("Đã gửi lệnh workflow_dispatch, đang chờ GitHub Actions khởi tạo run...", LogLevel.INFO, "GitHub Actions")
 
             // Wait briefly for GitHub Actions to register the new run
             var runId: Long? = null
@@ -791,21 +942,27 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     runHtmlUrl = pair.second
                     break
                 }
+                appendPipelineLog("Đang tìm workflow run mới (${attempt + 1}/6)...", LogLevel.INFO, "GitHub Actions")
             }
             if (runId == null) {
+                val summary = "Không tìm thấy workflow run mới sau khi dispatch."
+                val detail = "Hãy kiểm tra file .github/workflows/build-and-test.yml trên nhánh ${project.branch}."
+                appendPipelineLog("$summary $detail", LogLevel.ERROR, "GitHub Actions")
                 _uiState.update {
                     it.copy(
                         pipelineState = PipelineState.Failed(
                             stage = "GitHub Actions",
-                            errorSummary = "Không tìm thấy workflow run mới sau khi dispatch.",
-                            fullLog = "Hãy kiểm tra file .github/workflows/build-and-test.yml trên nhánh ${project.branch}.",
-                            githubJobUrl = null
+                            errorSummary = summary,
+                            fullLog = "$summary\n$detail",
+                            githubJobUrl = "https://github.com/${project.githubOwner}/${project.githubRepo}/actions"
                         )
                     )
                 }
                 return@launch
             }
             activeRunId = runId
+            appendPipelineLog("=== GitHub Actions Run #$runId ===", LogLevel.SECTION, "GitHub Actions")
+            var lastLoggedStep = ""
 
             while (isActive) {
                 val snapRes = githubClient.getRunSnapshot(ghToken, project.githubOwner, project.githubRepo, runId)
@@ -817,6 +974,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         ?: steps.lastOrNull { it.status == "completed" }?.name
                         ?: "Đang xếp hàng GitHub Runner..."
                     val elapsedSec = ((System.currentTimeMillis() - startTime) / 1000L).toInt()
+
+                    if (currentStep != lastLoggedStep) {
+                        lastLoggedStep = currentStep
+                        appendPipelineLog("[${"%02d:%02d".format(elapsedSec / 60, elapsedSec % 60)}] → $currentStep", LogLevel.INFO, currentStep)
+                    }
 
                     _uiState.update {
                         it.copy(
@@ -836,17 +998,22 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                                 .getOrDefault("")
                         } else ""
                         val (parsedLines, parsedBlocks) = LogParser.parseRawLog(rawLog)
-                        _uiState.update { it.copy(logLines = parsedLines, errorBlocks = parsedBlocks) }
+                        if (parsedLines.isNotEmpty()) {
+                            _uiState.update { it.copy(logLines = parsedLines, errorBlocks = parsedBlocks) }
+                        }
 
                         if (snap.conclusion != "success") {
                             val summary = parsedBlocks.firstOrNull()?.title
                                 ?: "GitHub Actions kết thúc với trạng thái: ${snap.conclusion}"
+                            if (parsedLines.isEmpty()) {
+                                appendPipelineLog(summary, LogLevel.ERROR, "Build APK")
+                            }
                             _uiState.update {
                                 it.copy(
                                     pipelineState = PipelineState.Failed(
                                         stage = "Build APK (${snap.conclusion ?: "failed"})",
                                         errorSummary = summary,
-                                        fullLog = rawLog,
+                                        fullLog = rawLog.ifBlank { summary },
                                         githubJobUrl = firstJob?.htmlUrl ?: snap.htmlUrl
                                     )
                                 )
@@ -1094,6 +1261,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectProject(projectId: String) {
         val project = _uiState.value.projects.firstOrNull { it.id == projectId } ?: return
+        workspace.setLastActiveProjectId(project.id)
         workspace.syncVersionJson(project.id)
         _uiState.update {
             it.copy(
@@ -1102,22 +1270,116 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 openTabs = emptyList(),
                 activeFilePath = null,
                 activeFileContent = "",
-                hasUnsavedChanges = false
+                isBinaryFile = false,
+                binaryInfo = null,
+                hasUnsavedChanges = false,
+                showWelcomeScreen = false,
+                currentTab = IdeTab.CODE
             )
         }
         applyProjectAiPreferences(project)
         refreshProjectWorkspace(project.id, openDefaultFile = true)
     }
 
+    fun exitToProjectHub() {
+        val state = _uiState.value
+        if (state.hasUnsavedChanges && state.activeFilePath != null && !state.isBinaryFile && state.activeProjectId.isNotBlank()) {
+            workspace.writeTextFile(state.activeProjectId, state.activeFilePath, state.activeFileContent)
+        }
+        workspace.setLastActiveProjectId(null)
+        _uiState.update {
+            it.copy(
+                projects = workspace.loadProjects(),
+                activeProjectId = "",
+                activeProjectName = "",
+                fileTree = emptyList(),
+                openTabs = emptyList(),
+                activeFilePath = null,
+                activeFileContent = "",
+                isBinaryFile = false,
+                binaryInfo = null,
+                hasUnsavedChanges = false,
+                showWelcomeScreen = true,
+                currentTab = IdeTab.CODE
+            )
+        }
+    }
+
+    fun deleteProject(projectId: String) {
+        val state = _uiState.value
+        val targetName = state.projects.firstOrNull { it.id == projectId }?.name ?: "dự án"
+        val deletedActive = state.activeProjectId == projectId
+        workspace.deleteProject(projectId)
+        val remaining = workspace.loadProjects()
+        _uiState.update {
+            if (deletedActive) {
+                it.copy(
+                    projects = remaining,
+                    activeProjectId = "",
+                    activeProjectName = "",
+                    fileTree = emptyList(),
+                    openTabs = emptyList(),
+                    activeFilePath = null,
+                    activeFileContent = "",
+                    isBinaryFile = false,
+                    binaryInfo = null,
+                    hasUnsavedChanges = false,
+                    showWelcomeScreen = true,
+                    currentTab = IdeTab.CODE,
+                    statusBanner = "Đã xóa $targetName"
+                )
+            } else {
+                it.copy(
+                    projects = remaining,
+                    statusBanner = "Đã xóa $targetName"
+                )
+            }
+        }
+    }
+
+    fun openStarterTemplateProject() {
+        viewModelScope.launch {
+            val starter = withContext(Dispatchers.IO) {
+                workspace.ensureStarterTemplateProject()
+            }
+            workspace.setLastActiveProjectId(starter.id)
+            _uiState.update {
+                it.copy(
+                    projects = workspace.loadProjects(),
+                    activeProjectId = starter.id,
+                    activeProjectName = starter.name,
+                    openTabs = emptyList(),
+                    activeFilePath = null,
+                    activeFileContent = "",
+                    isBinaryFile = false,
+                    binaryInfo = null,
+                    hasUnsavedChanges = false,
+                    showWelcomeScreen = false,
+                    currentTab = IdeTab.CODE,
+                    statusBanner = "Đã mở dự án mẫu ${starter.name}"
+                )
+            }
+            applyProjectAiPreferences(starter)
+            refreshProjectWorkspace(starter.id, openDefaultFile = true)
+        }
+    }
+
     fun createProject(name: String, packageName: String, owner: String, repo: String, branch: String) {
         val created = workspace.createProject(name, packageName, owner, repo, branch)
+        workspace.setLastActiveProjectId(created.id)
         _uiState.update {
             it.copy(
                 projects = workspace.loadProjects(),
                 activeProjectId = created.id,
                 activeProjectName = created.name,
                 openTabs = emptyList(),
-                activeFilePath = null
+                activeFilePath = null,
+                activeFileContent = "",
+                isBinaryFile = false,
+                binaryInfo = null,
+                hasUnsavedChanges = false,
+                showWelcomeScreen = false,
+                currentTab = IdeTab.CODE
             )
         }
         applyProjectAiPreferences(created)
@@ -1130,7 +1392,6 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (existing != null) {
             selectProject(existing.id)
-            selectTab(IdeTab.CODE)
             return
         }
         viewModelScope.launch {
@@ -1140,6 +1401,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 Triple(cfg, workspace.loadProjects(), count)
             }
             if (ensured != null) {
+                workspace.setLastActiveProjectId(ensured.id)
                 _uiState.update {
                     it.copy(
                         projects = allProjects,
@@ -1149,6 +1411,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         activeFilePath = null,
                         hasBundledSelfSource = true,
                         selfSourceFileCount = fileCount,
+                        showWelcomeScreen = false,
                         currentTab = IdeTab.CODE,
                         statusBanner = "Đã mở mã nguồn DroidForge Self-Host ($fileCount file)"
                     )
@@ -1170,6 +1433,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (result != null) {
                 val (config, count) = result
+                workspace.setLastActiveProjectId(config.id)
                 _uiState.update {
                     it.copy(
                         projects = workspace.loadProjects(),
@@ -1179,6 +1443,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         activeFilePath = null,
                         hasUnsavedChanges = false,
                         selfSourceFileCount = count,
+                        showWelcomeScreen = false,
                         currentTab = IdeTab.CODE,
                         statusBanner = "Đã khôi phục $count file mã nguồn DroidForge từ APK"
                     )
@@ -1226,6 +1491,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val cloneRes = githubClient.cloneRepository(ghToken, cleanOwner, cleanRepo, cleanBranch)
             cloneRes.onSuccess { files ->
                 workspace.saveClonedRepositoryFiles(created.id, files)
+                workspace.setLastActiveProjectId(created.id)
                 val allProjects = workspace.loadProjects()
                 _uiState.update {
                     it.copy(
@@ -1235,6 +1501,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         activeProjectName = created.name,
                         openTabs = emptyList(),
                         activeFilePath = null,
+                        showWelcomeScreen = false,
                         currentTab = IdeTab.CODE,
                         statusBanner = "Đã tạo dự án trống & clone ${files.size} file từ $cleanOwner/$cleanRepo"
                     )
@@ -1285,6 +1552,51 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun assignGitHubRepoToProject(repo: GitHubRepoSummary) {
         updateActiveProjectGitHub(repo.owner, repo.name, repo.defaultBranch)
+    }
+
+    fun clearCreateRepoError() {
+        _uiState.update { it.copy(createRepoError = null) }
+    }
+
+    fun createGitHubRepo(
+        name: String,
+        description: String,
+        isPrivate: Boolean,
+        onSuccess: (GitHubRepoSummary) -> Unit = {}
+    ) {
+        val token = _uiState.value.vaultKeys.githubToken
+        if (token.isBlank()) {
+            _uiState.update {
+                it.copy(createRepoError = "Vui lòng cấu hình GITHUB_TOKEN trong Vault trước khi tạo kho.")
+            }
+            return
+        }
+        _uiState.update { it.copy(isCreatingRepo = true, createRepoError = null) }
+        viewModelScope.launch {
+            val res = githubClient.createRepository(token, name, description, isPrivate)
+            res.onSuccess { created ->
+                val updatedList = (listOf(created) + _uiState.value.githubRepos.filterNot { it.id == created.id })
+                _uiState.update {
+                    it.copy(
+                        githubRepos = updatedList,
+                        isCreatingRepo = false,
+                        createRepoError = null
+                    )
+                }
+                assignGitHubRepoToProject(created)
+                _uiState.update {
+                    it.copy(statusBanner = "Đã tạo kho mới ${created.fullName} và gắn vào dự án")
+                }
+                onSuccess(created)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isCreatingRepo = false,
+                        createRepoError = err.message ?: "Không tạo được kho GitHub"
+                    )
+                }
+            }
+        }
     }
 
     fun setProjectPreferredAi(model: String, keyId: String?) {
@@ -1385,18 +1697,27 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         concurrency: Int,
         disable100Limit: Boolean,
         bypassLimitHeavyFiles: Set<String>,
-        commitMessage: String
+        commitMessage: String,
+        conflictStrategy: GitPushConflictStrategy = GitPushConflictStrategy.MERGE_OVERWRITE
     ) {
         val state = _uiState.value
         val project = state.projects.firstOrNull { it.id == state.activeProjectId } ?: return
         val ghToken = state.vaultKeys.githubToken
         if (ghToken.isBlank() || project.githubOwner.isBlank() || project.githubRepo.isBlank()) return
 
+        val replaceAll = conflictStrategy == GitPushConflictStrategy.REPLACE_ALL
+        val effectiveRemoteJson = if (replaceAll) null else lastRemoteVersionJson
+        val effectiveEnforceLimit = if (replaceAll) false else !disable100Limit
+
         _uiState.update {
             it.copy(
                 gitPushProgress = GitPushProgress(
                     isRunning = true,
-                    statusLabel = "Đang lập kế hoạch đẩy file..."
+                    statusLabel = if (replaceAll) {
+                        "Đang chuẩn bị xóa sạch kho cũ & đẩy toàn bộ file mới..."
+                    } else {
+                        "Đang lập kế hoạch đẩy file..."
+                    }
                 )
             )
         }
@@ -1405,10 +1726,10 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val plan = workspace.planGitPush(
                     projectId = project.id,
-                    mode = mode,
+                    mode = if (replaceAll && mode == GitPushMode.VERSION_JSON_DIFF) GitPushMode.ALL_FILES else mode,
                     selectedPaths = selectedPaths,
-                    remoteVersionJson = lastRemoteVersionJson,
-                    enforceBatchLimit100 = !disable100Limit,
+                    remoteVersionJson = effectiveRemoteJson,
+                    enforceBatchLimit100 = effectiveEnforceLimit,
                     bypassLimitHeavyFiles = bypassLimitHeavyFiles
                 )
                 if (plan.orderedFiles.isEmpty()) {
@@ -1425,7 +1746,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 if (bgEnabled) {
                     AiBackgroundService.startOrUpdate(
                         getApplication(),
-                        "Đang đẩy ${plan.orderedFiles.size} file lên GitHub",
+                        if (replaceAll) {
+                            "Đang xóa cũ & đẩy ${plan.orderedFiles.size} file lên GitHub"
+                        } else {
+                            "Đang đẩy ${plan.orderedFiles.size} file lên GitHub"
+                        },
                         "${project.githubOwner}/${project.githubRepo} (${project.branch})"
                     )
                 }
@@ -1437,7 +1762,11 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                             uploadedCount = 0,
                             totalCount = plan.orderedFiles.size,
                             checkpointsCommitted = 0,
-                            statusLabel = "Bắt đầu đẩy ${plan.orderedFiles.size} file (x${concurrency.coerceIn(1, 3)})..."
+                            statusLabel = if (replaceAll) {
+                                "Đang thay thế sạch kho cũ bằng ${plan.orderedFiles.size} file..."
+                            } else {
+                                "Bắt đầu đẩy ${plan.orderedFiles.size} file (x${concurrency.coerceIn(1, 3)})..."
+                            }
                         )
                     )
                 }
@@ -1455,11 +1784,14 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                             workspace.buildCheckpointVersionJson(
                                 projectId = project.id,
                                 pushedPathsSoFar = pushedSoFar,
-                                remoteVersionJson = lastRemoteVersionJson
+                                remoteVersionJson = effectiveRemoteJson
                             )
                         } else null
                     },
-                    commitMessage = commitMessage.ifBlank { "DroidForge update via version.json" },
+                    commitMessage = commitMessage.ifBlank {
+                        if (replaceAll) "DroidForge clean replace" else "DroidForge update via version.json"
+                    },
+                    replaceRemoteTree = replaceAll,
                     onProgress = { uploaded, total, checkpoints, label ->
                         if (bgEnabled) {
                             AiBackgroundService.startOrUpdate(
@@ -1488,11 +1820,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     val skippedNote = if (plan.skippedByLimitCount > 0) {
                         " (còn ${plan.skippedByLimitCount} file vượt ngưỡng 100 file cho lượt sau)"
                     } else ""
+                    val actionLabel = if (replaceAll) "Đã dọn sạch kho cũ & đẩy" else "Đã đẩy"
                     _uiState.update {
                         it.copy(
                             gitPushProgress = GitPushProgress(),
                             showGitPushSheet = false,
-                            statusBanner = "Đã đẩy ${summary.pushedFilesCount} file (${summary.checkpointsCommitted} đợt cập nhật version.json • ${summary.lastCommitSha})$skippedNote"
+                            statusBanner = "$actionLabel ${summary.pushedFilesCount} file (${summary.checkpointsCommitted} đợt cập nhật version.json • ${summary.lastCommitSha})$skippedNote"
                         )
                     }
                 }.onFailure { err ->
@@ -1531,12 +1864,15 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val imported = workspace.importZipIntoNewOrExistingProject(uri)
             if (imported != null) {
                 workspace.syncVersionJson(imported.id)
+                workspace.setLastActiveProjectId(imported.id)
                 _uiState.update {
                     it.copy(
                         projects = workspace.loadProjects(),
                         activeProjectId = imported.id,
                         activeProjectName = imported.name,
                         openTabs = emptyList(),
+                        showWelcomeScreen = false,
+                        currentTab = IdeTab.CODE,
                         statusBanner = "Đã import dự án ZIP thành công"
                     )
                 }
