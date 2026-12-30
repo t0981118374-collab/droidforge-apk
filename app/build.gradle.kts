@@ -14,7 +14,7 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.droidforge.m4k9xp.ngfnss"
+    applicationId = "com.aistudio.droidforge.m4k9xp.iryddv"
     minSdk = 24
     targetSdk = 37
     versionCode = 1
