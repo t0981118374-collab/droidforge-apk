@@ -117,6 +117,8 @@ fun ProjectsScreen(
     onTestGithub: () -> Unit,
     onTestSpawndroid: () -> Unit,
     onToggleAiBackgroundMode: () -> Unit,
+    onOpenSelfHost: () -> Unit,
+    onRestoreSelfHost: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalIdePalette.current
@@ -287,6 +289,14 @@ fun ProjectsScreen(
                 Text("Export ZIP")
             }
         }
+
+        SelfHostCard(
+            hasBundledSelfSource = state.hasBundledSelfSource,
+            selfSourceFileCount = state.selfSourceFileCount,
+            isSelfHostActive = state.activeProjectId == com.example.data.workspace.WorkspaceManager.SELF_HOST_PROJECT_ID,
+            onOpenSelfHost = onOpenSelfHost,
+            onRestoreSelfHost = onRestoreSelfHost
+        )
 
         // Projects List
         state.projects.forEach { project ->
@@ -843,11 +853,29 @@ private fun ProjectItemCard(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = project.name,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = palette.textPrimary
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = project.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textPrimary
+                    )
+                    if (project.id == com.example.data.workspace.WorkspaceManager.SELF_HOST_PROJECT_ID) {
+                        Surface(
+                            color = palette.aiAccent.copy(alpha = 0.16f),
+                            shape = RoundedCornerShape(999.dp)
+                        ) {
+                            Text(
+                                text = "Self-Host",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.aiAccent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = project.packageName,
                     fontFamily = JetBrainsMonoFontFamily,

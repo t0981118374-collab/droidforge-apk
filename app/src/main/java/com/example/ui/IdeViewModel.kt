@@ -30,6 +30,7 @@ import com.example.model.ProjectConfig
 import com.example.model.RunMode
 import com.example.model.VaultKeysState
 import com.example.model.defaultFreeFriendlyGeminiModels
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,6 +39,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 
@@ -95,10 +97,40 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
         refreshProjectWorkspace(first.id, openDefaultFile = true)
+        initSelfHostedSource()
         if (activeKeyValue.isNotBlank()) {
             refreshAvailableGeminiModels()
         }
     }
+
+    private fun initSelfHostedSource() {
+        viewModelScope.launch {
+            val hadSelfHostBefore = _uiState.value.projects.any {
+                it.id == WorkspaceManager.SELF_HOST_PROJECT_ID
+            }
+            val (hasAsset, fileCount, ensuredConfig, refreshedProjects) = withContext(Dispatchers.IO) {
+                val present = workspace.hasBundledSelfSource()
+                val count = if (present) workspace.countBundledSelfSourceFiles() else 0
+                val config = if (present) workspace.ensureSelfHostedProject() else null
+                val list = workspace.loadProjects()
+                Quad(present, count, config, list)
+            }
+            _uiState.update {
+                it.copy(
+                    projects = refreshedProjects,
+                    hasBundledSelfSource = hasAsset,
+                    selfSourceFileCount = fileCount,
+                    statusBanner = if (!hadSelfHostBefore && ensuredConfig != null) {
+                        "Đã giải nén sẵn mã nguồn DroidForge Self-Host ($fileCount file)"
+                    } else {
+                        it.statusBanner
+                    }
+                )
+            }
+        }
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun selectTab(tab: IdeTab) {
         _uiState.update { it.copy(currentTab = tab) }
@@ -1090,6 +1122,75 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         }
         applyProjectAiPreferences(created)
         refreshProjectWorkspace(created.id, openDefaultFile = true)
+    }
+
+    fun openSelfHostedProject() {
+        val existing = _uiState.value.projects.firstOrNull {
+            it.id == WorkspaceManager.SELF_HOST_PROJECT_ID
+        }
+        if (existing != null) {
+            selectProject(existing.id)
+            selectTab(IdeTab.CODE)
+            return
+        }
+        viewModelScope.launch {
+            val (ensured, allProjects, fileCount) = withContext(Dispatchers.IO) {
+                val cfg = workspace.ensureSelfHostedProject()
+                val count = workspace.countBundledSelfSourceFiles()
+                Triple(cfg, workspace.loadProjects(), count)
+            }
+            if (ensured != null) {
+                _uiState.update {
+                    it.copy(
+                        projects = allProjects,
+                        activeProjectId = ensured.id,
+                        activeProjectName = ensured.name,
+                        openTabs = emptyList(),
+                        activeFilePath = null,
+                        hasBundledSelfSource = true,
+                        selfSourceFileCount = fileCount,
+                        currentTab = IdeTab.CODE,
+                        statusBanner = "Đã mở mã nguồn DroidForge Self-Host ($fileCount file)"
+                    )
+                }
+                applyProjectAiPreferences(ensured)
+                refreshProjectWorkspace(ensured.id, openDefaultFile = true)
+            } else {
+                _uiState.update {
+                    it.copy(statusBanner = "Bản build này chưa có gói mã nguồn DroidForge đính kèm.")
+                }
+            }
+        }
+    }
+
+    fun restoreSelfHostedProject() {
+        viewModelScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                workspace.restoreSelfHostedProject()
+            }
+            if (result != null) {
+                val (config, count) = result
+                _uiState.update {
+                    it.copy(
+                        projects = workspace.loadProjects(),
+                        activeProjectId = config.id,
+                        activeProjectName = config.name,
+                        openTabs = emptyList(),
+                        activeFilePath = null,
+                        hasUnsavedChanges = false,
+                        selfSourceFileCount = count,
+                        currentTab = IdeTab.CODE,
+                        statusBanner = "Đã khôi phục $count file mã nguồn DroidForge từ APK"
+                    )
+                }
+                applyProjectAiPreferences(config)
+                refreshProjectWorkspace(config.id, openDefaultFile = true)
+            } else {
+                _uiState.update {
+                    it.copy(statusBanner = "Không thể khôi phục mã nguồn DroidForge từ APK")
+                }
+            }
+        }
     }
 
     fun createEmptyProjectAndClone(

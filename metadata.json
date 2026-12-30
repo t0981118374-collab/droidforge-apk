@@ -1,6 +1,8 @@
 {
-  "name": "DroidForge",
-  "description": "Mobile Android IDE with Gemini AI coding assistant, GitHub Actions cloud builds, and Spawndroid testing.",
+  "name": "1 Mobile AI Android IDE",
+  "description": "Pocket-sized Android IDE with AI code editing, cloud builds via GitHub Actions, and remote cloud testing.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

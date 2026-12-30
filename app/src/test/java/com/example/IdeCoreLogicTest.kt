@@ -172,4 +172,25 @@ class IdeCoreLogicTest {
         assertEquals(2, parsed50[pushedSample]!!.version)
         assertEquals(1, parsed50[unpushedSample]!!.version)
     }
+
+    @Test
+    fun selfHostedSourceBundleUnpacksCleanlyWithoutSecrets() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val manager = WorkspaceManager(app)
+        assertTrue(manager.hasBundledSelfSource())
+        assertTrue(manager.countBundledSelfSourceFiles() > 20)
+
+        val selfHost = manager.ensureSelfHostedProject()
+        assertNotNull(selfHost)
+        assertEquals(WorkspaceManager.SELF_HOST_PROJECT_ID, selfHost!!.id)
+
+        val root = manager.projectDir(selfHost.id)
+        assertTrue(java.io.File(root, "gradlew").exists())
+        assertTrue(java.io.File(root, "app/build.gradle.kts").exists())
+        assertTrue(java.io.File(root, ".github/workflows/build-and-test.yml").exists())
+        assertFalse(java.io.File(root, ".env").exists())
+        assertFalse(java.io.File(root, "debug.keystore").exists())
+        assertFalse(java.io.File(root, "debug.keystore.base64").exists())
+        assertTrue(manager.isBinaryPath("app/src/main/res/font/jetbrains_mono.ttf"))
+    }
 }

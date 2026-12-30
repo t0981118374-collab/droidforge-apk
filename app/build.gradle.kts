@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import org.gradle.api.tasks.bundling.Zip
 
 plugins {
   alias(libs.plugins.android.application)
@@ -13,7 +14,7 @@ android {
   compileSdk { version = release(37) { minorApiLevel = 0 } }
 
   defaultConfig {
-    applicationId = "com.aistudio.droidforge.m4k9xp"
+    applicationId = "com.aistudio.droidforge.m4k9xp.iryddv"
     minSdk = 24
     targetSdk = 37
     versionCode = 1
@@ -79,6 +80,71 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Automatically packs DroidForge's own source code into assets/droidforge_self_source.zip
+// at build time so the app is always self-hosting without recursion or leaking secrets.
+val selfSourceRoot = rootProject.layout.projectDirectory
+val selfSourceAssetsDir = layout.buildDirectory.dir("generated/selfSourceAssets")
+val bundleSelfSource by tasks.registering(Zip::class) {
+  archiveFileName.set("droidforge_self_source.zip")
+  destinationDirectory.set(selfSourceAssetsDir)
+  isPreserveFileTimestamps = false
+  isReproducibleFileOrder = true
+  includeEmptyDirs = false
+
+  from(selfSourceRoot) {
+    include("gradlew")
+    filePermissions { unix("0755") }
+  }
+
+  from(selfSourceRoot) {
+    include(
+      ".gitignore",
+      ".env.example",
+      "build.gradle.kts",
+      "gradle.properties",
+      "settings.gradle.kts",
+      "metadata.json",
+      ".github/**",
+      "gradle/**",
+      "app/.gitignore",
+      "app/build.gradle.kts",
+      "app/proguard-rules.pro",
+      "app/src/**"
+    )
+    exclude(
+      "**/.env",
+      "**/google-services.json",
+      "**/local.properties",
+      "**/*.keystore",
+      "**/*.keystore.*",
+      "**/*.jks",
+      "**/*.apk",
+      "**/*.aab",
+      "**/build/**",
+      "**/.gradle/**",
+      "**/.git/**",
+      "**/.idea/**",
+      "**/__MACOSX/**",
+      "**/.DS_Store",
+      "**/droidforge_self_source.zip"
+    )
+  }
+}
+
+android {
+  sourceSets.named("main") {
+    assets.directories.add("build/generated/selfSourceAssets")
+  }
+}
+
+tasks.configureEach {
+  if (name == "mergeDebugAssets" || name == "mergeReleaseAssets" ||
+    name == "generateDebugAssets" || name == "generateReleaseAssets"
+  ) {
+    dependsOn(bundleSelfSource)
+  }
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

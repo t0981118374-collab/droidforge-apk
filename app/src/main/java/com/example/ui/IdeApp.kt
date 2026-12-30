@@ -283,7 +283,9 @@ private fun ProjectsTabContent(state: IdeUiState, viewModel: IdeViewModel) {
         onTestGeminiKey = { keyId -> viewModel.testGeminiConnection(keyId) },
         onTestGithub = viewModel::testGithubConnection,
         onTestSpawndroid = viewModel::testSpawndroidConnection,
-        onToggleAiBackgroundMode = viewModel::toggleAiBackgroundMode
+        onToggleAiBackgroundMode = viewModel::toggleAiBackgroundMode,
+        onOpenSelfHost = viewModel::openSelfHostedProject,
+        onRestoreSelfHost = viewModel::restoreSelfHostedProject
     )
 }
 

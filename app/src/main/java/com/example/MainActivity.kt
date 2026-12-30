@@ -14,7 +14,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.parseColor("#161B22")),
-            navigationBarStyle = SystemBarStyle.dark(Color.parseColor("#161B22"))
+            navigationBarStyle = S,ystemBarStyle.dark(Color.parseColor("#161B22"))
         )
         setContent {
             DroidForgeTheme {

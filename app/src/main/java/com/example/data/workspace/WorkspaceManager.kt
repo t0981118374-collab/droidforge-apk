@@ -26,11 +26,16 @@ import java.util.zip.ZipOutputStream
 
 class WorkspaceManager(private val context: Context) {
 
+    companion object {
+        const val SELF_HOST_PROJECT_ID = "proj_droidforge_self"
+        const val SELF_HOST_ASSET_NAME = "droidforge_self_source.zip"
+    }
+
     private val workspacesRoot: File = File(context.filesDir, "workspaces").apply { mkdirs() }
     private val projectsMetaFile: File = File(workspacesRoot, "projects.json")
 
     private val binaryExtensions = setOf(
-        "so", "jar", "png", "jpg", "jpeg", "webp", "apk", "aab", "dex", "aar", "o", "a", "zip"
+        "so", "jar", "png", "jpg", "jpeg", "webp", "apk", "aab", "dex", "aar", "o", "a", "zip", "ttf", "otf"
     )
     private val dimmedFolders = setOf("build", ".gradle", ".git", ".ai_history", ".idea")
 
@@ -52,6 +57,131 @@ class WorkspaceManager(private val context: Context) {
         writeStarterFiles(root)
         saveProjects(listOf(starter))
         return listOf(starter)
+    }
+
+    fun hasBundledSelfSource(): Boolean {
+        return runCatching {
+            context.assets.open(SELF_HOST_ASSET_NAME).use { true }
+        }.getOrDefault(false)
+    }
+
+    fun countBundledSelfSourceFiles(): Int {
+        return runCatching {
+            var count = 0
+            context.assets.open(SELF_HOST_ASSET_NAME).use { input ->
+                ZipInputStream(input).use { zis ->
+                    var entry: ZipEntry? = zis.nextEntry
+                    while (entry != null) {
+                        if (!entry.isDirectory && entry.name.isNotBlank()) count++
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            count
+        }.getOrDefault(0)
+    }
+
+    fun ensureSelfHostedProject(): ProjectConfig? {
+        if (!hasBundledSelfSource()) return null
+        val projects = loadProjects()
+        val existing = projects.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
+        val root = projectDir(SELF_HOST_PROJECT_ID)
+        if (existing != null && root.exists() && (root.listFiles()?.isNotEmpty() == true)) {
+            return existing
+        }
+        val config = existing ?: ProjectConfig(
+            id = SELF_HOST_PROJECT_ID,
+            name = "DroidForge Self-Host",
+            packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
+            githubOwner = "",
+            githubRepo = "droidforge",
+            branch = "main",
+            lastModifiedMillis = System.currentTimeMillis()
+        )
+        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
+        if (extracted <= 0) return null
+        if (existing == null) {
+            saveProjects(projects + config)
+        } else {
+            touchProject(SELF_HOST_PROJECT_ID)
+        }
+        return config
+    }
+
+    fun restoreSelfHostedProject(): Pair<ProjectConfig, Int>? {
+        if (!hasBundledSelfSource()) return null
+        val projects = loadProjects()
+        val existing = projects.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
+        val config = (existing ?: ProjectConfig(
+            id = SELF_HOST_PROJECT_ID,
+            name = "DroidForge Self-Host",
+            packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
+            githubOwner = "",
+            githubRepo = "droidforge",
+            branch = "main",
+            lastModifiedMillis = System.currentTimeMillis()
+        )).copy(lastModifiedMillis = System.currentTimeMillis())
+
+        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = true)
+        if (extracted <= 0) return null
+
+        val updatedList = if (existing == null) {
+            projects + config
+        } else {
+            projects.map { if (it.id == SELF_HOST_PROJECT_ID) config else it }
+        }
+        saveProjects(updatedList)
+        return config to extracted
+    }
+
+    private fun extractSelfSourceToProject(projectId: String, clearExisting: Boolean): Int {
+        val root = projectDir(projectId)
+        if (clearExisting && root.exists()) {
+            root.listFiles()?.forEach { child ->
+                if (child.name != ".ai_history") {
+                    child.deleteRecursively()
+                }
+            }
+        }
+        root.mkdirs()
+        val rootCanonical = root.canonicalPath
+        var extractedCount = 0
+
+        val ok = runCatching {
+            context.assets.open(SELF_HOST_ASSET_NAME).use { input ->
+                ZipInputStream(input).use { zis ->
+                    var entry: ZipEntry? = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.trimStart('/').replace('\\', '/')
+                        if (name.isNotBlank() && !name.startsWith("__MACOSX")) {
+                            val outFile = File(root, name)
+                            val outCanonical = outFile.canonicalPath
+                            // Strict Zip-Slip prevention
+                            if (outCanonical.startsWith(rootCanonical + File.separator)) {
+                                if (entry.isDirectory) {
+                                    outFile.mkdirs()
+                                } else {
+                                    outFile.parentFile?.mkdirs()
+                                    FileOutputStream(outFile).use { fos -> zis.copyTo(fos) }
+                                    extractedCount++
+                                }
+                            }
+                        }
+                        zis.closeEntry()
+                        entry = zis.nextEntry
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+
+        if (!ok || extractedCount <= 0) return 0
+        // Keep gradlew executable locally if filesystem allows
+        File(root, "gradlew").takeIf { it.exists() }?.setExecutable(true, false)
+        syncVersionJson(projectId)
+        touchProject(projectId)
+        return extractedCount
     }
 
     private fun writeStarterFiles(root: File) {

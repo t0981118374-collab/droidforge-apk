@@ -249,6 +249,8 @@ data class IdeUiState(
     val versionComparisons: List<VersionComparisonItem> = emptyList(),
     val gitPushProgress: GitPushProgress = GitPushProgress(),
     val aiBackgroundModeEnabled: Boolean = true,
+    val hasBundledSelfSource: Boolean = false,
+    val selfSourceFileCount: Int = 0,
     val statusBanner: String? = null
 )
 
