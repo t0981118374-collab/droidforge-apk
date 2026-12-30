@@ -1,6 +1,6 @@
 {
   "projectVersion": 1,
-  "updatedAt": "2026-12-30T05:37:20Z",
+  "updatedAt": "2026-12-30T05:37:27Z",
   "directories": [
     ".github\/",
     ".github\/workflows\/",
@@ -401,6 +401,125 @@
       "modifiedAt": "2026-12-30T05:33:41Z",
       "sha1": "72dd26dce84f98a733e2beeb70b051c386ebaefe",
       "sizeBytes": 379
+    },
+    {
+      "path": "app\/src\/main\/res\/values\/strings.xml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "2cc05d2d9e3118a457a247c62e927e5570418fc6",
+      "sizeBytes": 1032
+    },
+    {
+      "path": "app\/src\/main\/res\/values\/themes.xml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "013af097bb85b7c5cedde3d5256f82d3c6ff2fa6",
+      "sizeBytes": 155
+    },
+    {
+      "path": "app\/src\/main\/res\/xml\/backup_rules.xml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "d9d92d1cc5fb1b2adade73c3b12cd52cd784b3ee",
+      "sizeBytes": 479
+    },
+    {
+      "path": "app\/src\/main\/res\/xml\/data_extraction_rules.xml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "a0cc9ce7747f4762d0577fc4b99d662a3a58c859",
+      "sizeBytes": 552
+    },
+    {
+      "path": "app\/src\/main\/res\/xml\/file_paths.xml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "cf93d21367695a03ea695a6f89045d3353e4ed15",
+      "sizeBytes": 186
+    },
+    {
+      "path": "app\/src\/test\/java\/com\/example\/ExampleRobolectricTest.kt",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "a30df87329646a731dc4f801d28c375b71459e55",
+      "sizeBytes": 614
+    },
+    {
+      "path": "app\/src\/test\/java\/com\/example\/ExampleUnitTest.kt",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "10f6a7c58abe35449aa77ebff4e63359a4b37abd",
+      "sizeBytes": 325
+    },
+    {
+      "path": "app\/src\/test\/java\/com\/example\/IdeCoreLogicTest.kt",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "01108f1fa20af5dc7d1dce1e5e577d98bb7e0a08",
+      "sizeBytes": 11685
+    },
+    {
+      "path": "app\/src\/test\/resources\/robolectric.properties",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "0057334e75a5ae9765f7499263c160f42077a05c",
+      "sizeBytes": 102
+    },
+    {
+      "path": "build.gradle.kts",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "a4fb191b7deeaf558e76157d4decc1fd9de83d68",
+      "sizeBytes": 361
+    },
+    {
+      "path": "gradle.properties",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "026a0e9477a87189ed5d33ec9246ca66117fc323",
+      "sizeBytes": 1546
+    },
+    {
+      "path": "gradle\/libs.versions.toml",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "80f1e726949de01be43a1552bde52154d7fa292d",
+      "sizeBytes": 6979
+    },
+    {
+      "path": "gradle\/wrapper\/gradle-wrapper.jar",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "acb0e15fdf618e7342f7fcf9306356c8e18b62ce",
+      "sizeBytes": 46175
+    },
+    {
+      "path": "gradle\/wrapper\/gradle-wrapper.properties",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "a62f80fc9b2ee50067b8e05e036d6b970005310d",
+      "sizeBytes": 252
+    },
+    {
+      "path": "gradlew",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "db4497934951ffdd9f8ff35551b6d6537b79d4c1",
+      "sizeBytes": 8618
+    },
+    {
+      "path": "metadata.json",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "4edecf6bae2be4fa50bf4b149bd9d8f811360d8c",
+      "sizeBytes": 274
+    },
+    {
+      "path": "settings.gradle.kts",
+      "version": 1,
+      "modifiedAt": "2026-12-30T05:33:41Z",
+      "sha1": "31722c4019b57c5c2ea3098b017d2c0c96a78202",
+      "sizeBytes": 550
     }
   ]
 }
