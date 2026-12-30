@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">DroidForge</string>
+    <string name="nav_code">Code</string>
+    <string name="nav_ai">AI</string>
+    <string name="nav_run">Run</string>
+    <string name="nav_projects">Projects</string>
+    <string name="action_build_run">Build &amp; Run</string>
+    <string name="action_save">Lưu</string>
+    <string name="action_open_drawer">Mở cây thư mục</string>
+    <string name="action_ask_ai">Hỏi AI</string>
+    <string name="action_send">Gửi</string>
+    <string name="action_apply">Áp dụng</string>
+    <string name="action_reject">Từ chối</string>
+    <string name="action_open_file">Mở file</string>
+    <string name="action_undo">Hoàn tác</string>
+    <string name="action_test_connection">Test kết nối</string>
+    <string name="action_open_github">Mở trên GitHub</string>
+    <string name="action_ai_fix">AI sửa</string>
+    <string name="action_stop">Stop</string>
+    <string name="vault_title">Vault Bảo Mật (AES-256 Keystore)</string>
+</resources>
