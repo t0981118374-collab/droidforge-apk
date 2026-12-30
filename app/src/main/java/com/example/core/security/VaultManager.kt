@@ -137,6 +137,17 @@ class VaultManager(context: Context) {
     fun isAutoRotateGeminiKeys(): Boolean = prefs.getBoolean(KEY_AUTO_ROTATE, true)
 
     fun getGeminiKeys(): List<GeminiApiKeyEntry> {
+        val defaultEnvKey = getDefaultGeminiApi1()
+        val defaultEntry = if (defaultEnvKey.isNotBlank() && !isDefaultGeminiDismissed()) {
+            GeminiApiKeyEntry(
+                id = DEFAULT_GEMINI_KEY_ID,
+                label = "GEMINI_API_1 (Mặc định)",
+                apiKey = defaultEnvKey
+            )
+        } else {
+            null
+        }
+
         val encryptedList = prefs.getString(KEY_GEMINI_LIST, "").orEmpty()
         if (encryptedList.isNotEmpty()) {
             val rawJson = decrypt(encryptedList)
@@ -156,17 +167,40 @@ class VaultManager(context: Context) {
                         }
                     }
                 }.getOrNull()
-                if (!parsed.isNullOrEmpty()) return parsed
+                if (!parsed.isNullOrEmpty()) {
+                    return if (defaultEntry != null && parsed.none { it.id == DEFAULT_GEMINI_KEY_ID || it.apiKey == defaultEnvKey }) {
+                        parsed + defaultEntry
+                    } else {
+                        parsed
+                    }
+                }
             }
         }
         // Migrate legacy single key if present
         val single = decrypt(prefs.getString(KEY_GEMINI, "").orEmpty())
-        return if (single.isNotBlank()) {
-            listOf(GeminiApiKeyEntry(id = "default_key", label = "Key #1", apiKey = single))
+        if (single.isNotBlank()) {
+            val migrated = listOf(GeminiApiKeyEntry(id = "default_key", label = "Key #1", apiKey = single))
+            return if (defaultEntry != null && single != defaultEnvKey) migrated + defaultEntry else migrated
+        }
+        // Fallback to GEMINI_API_1 injected via Secrets Gradle Plugin / BuildConfig
+        return listOfNotNull(defaultEntry)
+    }
+
+    fun getDefaultGeminiApi1(): String {
+        val candidate = BuildConfig.GEMINI_API_1.trim()
+        return if (candidate.isNotBlank() && candidate != PLACEHOLDER_GEMINI_API_1) {
+            candidate
         } else {
-            emptyList()
+            ""
         }
     }
+
+    fun dismissDefaultGeminiKey() {
+        prefs.edit().putBoolean(KEY_DEFAULT_GEMINI_DISMISSED, true).apply()
+    }
+
+    fun isDefaultGeminiDismissed(): Boolean =
+        prefs.getBoolean(KEY_DEFAULT_GEMINI_DISMISSED, false)
 
     fun getActiveGeminiKeyId(): String? {
         val saved = prefs.getString(KEY_ACTIVE_GEMINI_ID, "").orEmpty()
@@ -179,7 +213,9 @@ class VaultManager(context: Context) {
         val activeId = getActiveGeminiKeyId()
         return keys.firstOrNull { it.id == activeId }?.apiKey
             ?: keys.firstOrNull()?.apiKey
-            ?: decrypt(prefs.getString(KEY_GEMINI, "").orEmpty())
+            ?: decrypt(prefs.getString(KEY_GEMINI, "").orEmpty()).ifBlank {
+                if (!isDefaultGeminiDismissed()) getDefaultGeminiApi1() else ""
+            }
     }
 
     fun getGithubToken(): String {
@@ -204,6 +240,7 @@ class VaultManager(context: Context) {
     fun getSpawndroidApiKey(): String = decrypt(prefs.getString(KEY_SPAWNDROID, "").orEmpty())
 
     companion object {
+        const val DEFAULT_GEMINI_KEY_ID = "env_gemini_api_1"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "droidforge_vault_aes256_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
@@ -211,9 +248,11 @@ class VaultManager(context: Context) {
         private const val KEY_GEMINI = "enc_gemini_api_key"
         private const val KEY_GEMINI_LIST = "enc_gemini_api_key_list"
         private const val KEY_ACTIVE_GEMINI_ID = "active_gemini_key_id"
+        private const val KEY_DEFAULT_GEMINI_DISMISSED = "default_gemini_api_1_dismissed"
         private const val KEY_AUTO_ROTATE = "auto_rotate_gemini_keys"
         private const val KEY_GITHUB = "enc_github_token"
         private const val KEY_SPAWNDROID = "enc_spawndroid_api_key"
         private const val PLACEHOLDER_GITHUB_TOKEN = "MY_DEFAULT_GITHUB_TOKEN"
+        private const val PLACEHOLDER_GEMINI_API_1 = "MY_GEMINI_API_1"
     }
 }

@@ -6,9 +6,9 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -32,16 +32,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.outlined.Undo
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Replay
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,6 +80,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.example.model.AiPatchProposal
 import com.example.model.ChatMessage
 import com.example.model.IdeUiState
@@ -92,6 +99,16 @@ fun AiAssistantScreen(
     onToggleAttachLog: () -> Unit,
     onToggleAiBackgroundMode: () -> Unit,
     onSendMessage: (String) -> Unit,
+    onStopAi: () -> Unit,
+    onClearChat: () -> Unit,
+    onResendMessage: (messageId: String, newText: String) -> Unit,
+    onUpdateAiSettings: (
+        systemPrompt: String,
+        useSystemPrompt: Boolean,
+        thinkingBudget: Int,
+        temperature: Float,
+        maxOutputTokens: Int
+    ) -> Unit,
     onOpenDiff: (AiPatchProposal) -> Unit,
     onApplyPatch: (String) -> Unit,
     onRejectPatch: (String) -> Unit,
@@ -105,6 +122,9 @@ fun AiAssistantScreen(
     var modelMenuExpanded by remember { mutableStateOf(false) }
     var keyMenuExpanded by remember { mutableStateOf(false) }
     var showSnapshotDialog by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showClearConfirm by remember { mutableStateOf(false) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var notificationPromptedOnce by remember { mutableStateOf(false) }
     var pendingPromptForPermission by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
@@ -119,8 +139,32 @@ fun AiAssistantScreen(
         }
     }
 
+    val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
     val activeKeyEntry = state.vaultKeys.geminiKeys.firstOrNull {
         it.id == state.vaultKeys.activeGeminiKeyId
+    }
+
+    fun copyToClipboard(label: String, text: String, toastMessage: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+    }
+
+    fun triggerSend(toSend: String) {
+        val needsNotificationPrompt = state.aiBackgroundModeEnabled &&
+            !notificationPromptedOnce &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        if (needsNotificationPrompt) {
+            notificationPromptedOnce = true
+            pendingPromptForPermission = toSend
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            onSendMessage(toSend)
+        }
     }
 
     LaunchedEffect(state.chatMessages.size) {
@@ -135,7 +179,7 @@ fun AiAssistantScreen(
             .background(palette.background)
             .imePadding()
     ) {
-        // Top Bar: Model selector + Context chips + Undo snapshots
+        // Top Bar: Model selector + Key switcher + Settings + New Chat
         Surface(
             color = palette.surface,
             modifier = Modifier.fillMaxWidth()
@@ -144,7 +188,7 @@ fun AiAssistantScreen(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Model Selector
                     Box(modifier = Modifier.weight(1f)) {
@@ -206,9 +250,7 @@ fun AiAssistantScreen(
                                         )
                                     }
                                 },
-                                onClick = {
-                                    onRefreshModels()
-                                }
+                                onClick = { onRefreshModels() }
                             )
                             HorizontalDivider(thickness = 1.dp, color = palette.border)
                             state.availableGeminiModels.forEach { option ->
@@ -274,7 +316,7 @@ fun AiAssistantScreen(
                                 )
                                 Spacer(Modifier.width(4.dp))
                                 Text(
-                                    text = activeKeyEntry?.label ?: "Thêm Key",
+                                    text = activeKeyEntry?.label ?: "Key",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = palette.textPrimary,
                                     maxLines = 1
@@ -313,31 +355,38 @@ fun AiAssistantScreen(
                         }
                     }
 
-                    if (state.snapshots.isNotEmpty()) {
-                        OutlinedButton(
-                            onClick = { showSnapshotDialog = true },
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("ai_snapshot_undo_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Outlined.Undo,
-                                contentDescription = "Hoàn tác AI",
-                                tint = palette.warning,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "${state.snapshots.size}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = palette.textPrimary
-                            )
-                        }
+                    // Per-project AI Settings Button
+                    IconButton(
+                        onClick = { showSettingsSheet = true },
+                        modifier = Modifier.testTag("ai_settings_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Tune,
+                            contentDescription = "Cài đặt AI theo dự án",
+                            tint = palette.aiAccent
+                        )
+                    }
+
+                    // New Chat / Clear Conversation Button
+                    IconButton(
+                        onClick = {
+                            if (state.chatMessages.size > 1) {
+                                showClearConfirm = true
+                            } else {
+                                onClearChat()
+                            }
+                        },
+                        modifier = Modifier.testTag("ai_new_chat_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteSweep,
+                            contentDescription = "Cuộc trò chuyện mới",
+                            tint = palette.textMuted
+                        )
                     }
                 }
 
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(6.dp))
 
                 Row(
                     modifier = Modifier
@@ -368,6 +417,14 @@ fun AiAssistantScreen(
                         onClick = onToggleAiBackgroundMode,
                         modifier = Modifier.testTag("ai_background_mode_chip")
                     )
+                    if (state.snapshots.isNotEmpty()) {
+                        ContextChip(
+                            label = "Hoàn tác (${state.snapshots.size})",
+                            active = false,
+                            onClick = { showSnapshotDialog = true },
+                            modifier = Modifier.testTag("ai_snapshot_undo_button")
+                        )
+                    }
                 }
             }
         }
@@ -387,8 +444,16 @@ fun AiAssistantScreen(
                     message = msg,
                     patches = state.pendingPatches.filter { it.id in msg.patchIds },
                     onCopyCode = { code ->
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("AI Code", code))
+                        copyToClipboard("AI Code", code, "Đã copy code")
+                    },
+                    onCopyMessage = { text ->
+                        copyToClipboard("AI Chat", text, "Đã copy tin nhắn")
+                    },
+                    onResend = {
+                        onResendMessage(msg.id, msg.text)
+                    },
+                    onEditAndResend = {
+                        editingMessage = msg
                     },
                     onOpenDiff = onOpenDiff,
                     onApplyPatch = onApplyPatch,
@@ -435,43 +500,42 @@ fun AiAssistantScreen(
                         .testTag("ai_prompt_input")
                 )
 
-                Surface(
-                    color = if (state.isAiThinking) palette.surfaceElevated else palette.aiAccent,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clickable(enabled = !state.isAiThinking && inputText.isNotBlank()) {
-                            val toSend = inputText
-                            inputText = ""
-                            val needsNotificationPrompt = state.aiBackgroundModeEnabled &&
-                                !notificationPromptedOnce &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                ContextCompat.checkSelfPermission(
-                                    context,
-                                    Manifest.permission.POST_NOTIFICATIONS
-                                ) != PackageManager.PERMISSION_GRANTED
-                            if (needsNotificationPrompt) {
-                                notificationPromptedOnce = true
-                                pendingPromptForPermission = toSend
-                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                onSendMessage(toSend)
-                            }
-                        }
-                        .testTag("ai_send_button")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (state.isAiThinking) {
-                            CircularProgressIndicator(
-                                color = palette.aiAccent,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(20.dp)
+                if (state.isAiThinking) {
+                    Surface(
+                        color = palette.danger,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(onClick = onStopAi)
+                            .testTag("ai_stop_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Filled.Stop,
+                                contentDescription = "Dừng phản hồi AI",
+                                tint = palette.background,
+                                modifier = Modifier.size(22.dp)
                             )
-                        } else {
+                        }
+                    }
+                } else {
+                    Surface(
+                        color = if (inputText.isNotBlank()) palette.aiAccent else palette.surfaceElevated,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clickable(enabled = inputText.isNotBlank()) {
+                                val toSend = inputText
+                                inputText = ""
+                                triggerSend(toSend)
+                            }
+                            .testTag("ai_send_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Send,
                                 contentDescription = "Gửi cho AI",
-                                tint = palette.background,
+                                tint = if (inputText.isNotBlank()) palette.background else palette.textMuted,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -479,6 +543,17 @@ fun AiAssistantScreen(
                 }
             }
         }
+    }
+
+    if (showSettingsSheet) {
+        AiSettingsSheet(
+            project = activeProject,
+            selectedModel = state.selectedGeminiModel,
+            availableModels = state.availableGeminiModels,
+            onSelectModel = onSelectModel,
+            onDismiss = { showSettingsSheet = false },
+            onSave = onUpdateAiSettings
+        )
     }
 
     if (showSnapshotDialog) {
@@ -491,6 +566,51 @@ fun AiAssistantScreen(
             }
         )
     }
+
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            containerColor = palette.surfaceElevated,
+            title = { Text("Bắt đầu cuộc trò chuyện mới?") },
+            text = {
+                Text(
+                    "Toàn bộ lịch sử chat hiện tại sẽ được làm mới. Cài đặt AI của dự án vẫn được giữ nguyên.",
+                    color = palette.textMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearChat()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.danger,
+                        contentColor = palette.background
+                    ),
+                    modifier = Modifier.testTag("confirm_clear_chat_button")
+                ) {
+                    Text("Xóa chat")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("Hủy")
+                }
+            }
+        )
+    }
+
+    editingMessage?.let { msg ->
+        EditAndResendDialog(
+            initialText = msg.text,
+            onDismiss = { editingMessage = null },
+            onConfirm = { updatedText ->
+                editingMessage = null
+                onResendMessage(msg.id, updatedText)
+            }
+        )
+    }
 }
 
 @Composable
@@ -498,6 +618,9 @@ private fun ChatBubbleItem(
     message: ChatMessage,
     patches: List<AiPatchProposal>,
     onCopyCode: (String) -> Unit,
+    onCopyMessage: (String) -> Unit,
+    onResend: () -> Unit,
+    onEditAndResend: () -> Unit,
     onOpenDiff: (AiPatchProposal) -> Unit,
     onApplyPatch: (String) -> Unit,
     onRejectPatch: (String) -> Unit,
@@ -556,7 +679,10 @@ private fun ChatBubbleItem(
         Surface(
             color = if (message.isUser) palette.surfaceElevated else palette.surface,
             shape = MaterialTheme.shapes.medium,
-            border = BorderStroke(1.dp, palette.border),
+            border = BorderStroke(
+                1.dp,
+                if (message.isError) palette.danger.copy(alpha = 0.7f) else palette.border
+            ),
             modifier = Modifier.widthIn(max = 560.dp)
         ) {
             Column(
@@ -596,7 +722,7 @@ private fun ChatBubbleItem(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .background(palette.surfaceElevated)
-                                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        .padding(start = 10.dp, end = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -605,37 +731,82 @@ private fun ChatBubbleItem(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = palette.textMuted
                                     )
-                                    IconButton(
+                                    TextButton(
                                         onClick = { onCopyCode(seg.content) },
-                                        modifier = Modifier.size(32.dp)
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .testTag("copy_code_block_button")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.ContentCopy,
                                             contentDescription = "Copy code",
                                             tint = palette.primaryAccent,
-                                            modifier = Modifier.size(15.dp)
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = "Copy",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.primaryAccent
                                         )
                                     }
                                 }
-                                Text(
-                                    text = seg.content,
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textPrimary,
-                                    modifier = Modifier
-                                        .horizontalScroll(rememberScrollState())
-                                        .padding(10.dp)
-                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = seg.content,
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textPrimary,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(10.dp)
+                                    )
+                                }
                             }
                         }
                     } else if (seg.content.isNotBlank()) {
-                        Text(
-                            text = seg.content,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = palette.textPrimary
-                        )
+                        SelectionContainer {
+                            Text(
+                                text = seg.content,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (message.isError) palette.danger else palette.textPrimary
+                            )
+                        }
                     }
                 }
+            }
+        }
+
+        // Standard chat actions row: Copy (all messages), Retry & Edit (user messages)
+        Row(
+            modifier = Modifier.padding(top = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BubbleActionButton(
+                icon = Icons.Outlined.ContentCopy,
+                label = "Copy",
+                contentDescription = "Copy tin nhắn",
+                onClick = { onCopyMessage(message.text) },
+                modifier = Modifier.testTag("copy_message_button")
+            )
+            if (message.isUser) {
+                BubbleActionButton(
+                    icon = Icons.Outlined.Replay,
+                    label = "Gửi lại",
+                    contentDescription = "Gửi lại câu hỏi",
+                    onClick = onResend,
+                    modifier = Modifier.testTag("resend_message_button")
+                )
+                BubbleActionButton(
+                    icon = Icons.Outlined.Edit,
+                    label = "Sửa",
+                    contentDescription = "Sửa và gửi lại",
+                    onClick = onEditAndResend,
+                    modifier = Modifier.testTag("edit_message_button")
+                )
             }
         }
 
@@ -650,6 +821,83 @@ private fun ChatBubbleItem(
             )
         }
     }
+}
+
+@Composable
+private fun BubbleActionButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalIdePalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = palette.textMuted,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.textMuted
+        )
+    }
+}
+
+@Composable
+private fun EditAndResendDialog(
+    initialText: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    val palette = LocalIdePalette.current
+    var editedText by remember(initialText) { mutableStateOf(initialText) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surfaceElevated,
+        title = { Text("Sửa & gửi lại câu hỏi") },
+        text = {
+            OutlinedTextField(
+                value = editedText,
+                onValueChange = { editedText = it },
+                minLines = 3,
+                maxLines = 8,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_resend_input")
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(editedText) },
+                enabled = editedText.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.aiAccent,
+                    contentColor = palette.background
+                ),
+                modifier = Modifier.testTag("confirm_edit_resend_button")
+            ) {
+                Text("Gửi lại", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Hủy")
+            }
+        }
+    )
 }
 
 @Composable
@@ -853,7 +1101,8 @@ private fun splitMarkdownCodeBlocks(raw: String): List<MessageSegment> {
     var lastEnd = 0
     for (match in regex.findAll(raw)) {
         if (match.range.first > lastEnd) {
-            out.add(MessageSegment(false, "", raw.substring(lastEnd, match.range.first).trim()))
+            val prose = raw.substring(lastEnd, match.range.first).trim()
+            if (prose.isNotEmpty()) out.add(MessageSegment(false, "", prose))
         }
         out.add(
             MessageSegment(
@@ -865,7 +1114,22 @@ private fun splitMarkdownCodeBlocks(raw: String): List<MessageSegment> {
         lastEnd = match.range.last + 1
     }
     if (lastEnd < raw.length) {
-        out.add(MessageSegment(false, "", raw.substring(lastEnd).trim()))
+        val tail = raw.substring(lastEnd)
+        val unclosedMatch = Regex("""```([a-zA-Z0-9_+-]*)\n([\s\S]*)$""").find(tail)
+        if (unclosedMatch != null) {
+            val before = tail.substring(0, unclosedMatch.range.first).trim()
+            if (before.isNotEmpty()) out.add(MessageSegment(false, "", before))
+            out.add(
+                MessageSegment(
+                    isCode = true,
+                    language = unclosedMatch.groupValues[1],
+                    content = unclosedMatch.groupValues[2].trimEnd()
+                )
+            )
+        } else {
+            val trimmedTail = tail.trim()
+            if (trimmedTail.isNotEmpty()) out.add(MessageSegment(false, "", trimmedTail))
+        }
     }
     return out
 }

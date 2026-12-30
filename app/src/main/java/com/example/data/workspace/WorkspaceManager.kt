@@ -556,8 +556,13 @@ class WorkspaceManager(private val context: Context) {
                             githubOwner = obj.optString("githubOwner", ""),
                             githubRepo = obj.optString("githubRepo", ""),
                             branch = obj.optString("branch", "main"),
-                            preferredAiModel = obj.optString("preferredAiModel", "gemini-3.8-flash"),
+                            preferredAiModel = obj.optString("preferredAiModel", "gemini-3.5-flash-lite"),
                             preferredGeminiKeyId = obj.optString("preferredGeminiKeyId", "").takeIf { it.isNotBlank() },
+                            aiSystemPrompt = obj.optString("aiSystemPrompt", ""),
+                            useAiSystemPrompt = obj.optBoolean("useAiSystemPrompt", true),
+                            aiThinkingBudget = obj.optInt("aiThinkingBudget", -1),
+                            aiTemperature = obj.optDouble("aiTemperature", 0.3).toFloat().coerceIn(0f, 1.5f),
+                            aiMaxOutputTokens = obj.optInt("aiMaxOutputTokens", 4096).coerceIn(256, 32768),
                             lastModifiedMillis = obj.optLong("lastModifiedMillis", System.currentTimeMillis())
                         )
                     )
@@ -582,6 +587,11 @@ class WorkspaceManager(private val context: Context) {
                         if (!p.preferredGeminiKeyId.isNullOrBlank()) {
                             put("preferredGeminiKeyId", p.preferredGeminiKeyId)
                         }
+                        put("aiSystemPrompt", p.aiSystemPrompt)
+                        put("useAiSystemPrompt", p.useAiSystemPrompt)
+                        put("aiThinkingBudget", p.aiThinkingBudget)
+                        put("aiTemperature", p.aiTemperature.toDouble())
+                        put("aiMaxOutputTokens", p.aiMaxOutputTokens)
                         put("lastModifiedMillis", p.lastModifiedMillis)
                     }
                 )

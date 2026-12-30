@@ -104,7 +104,8 @@ data class ChatMessage(
     val timestamp: Long = System.currentTimeMillis(),
     val attachedContext: List<String> = emptyList(),
     val toolChips: List<FunctionCallChip> = emptyList(),
-    val patchIds: List<String> = emptyList()
+    val patchIds: List<String> = emptyList(),
+    val isError: Boolean = false
 )
 
 data class FileNode(
@@ -133,10 +134,23 @@ data class ProjectConfig(
     val githubOwner: String,
     val githubRepo: String,
     val branch: String = "main",
-    val preferredAiModel: String = "gemini-3.8-flash",
+    val preferredAiModel: String = "gemini-3.5-flash-lite",
     val preferredGeminiKeyId: String? = null,
+    val aiSystemPrompt: String = "",
+    val useAiSystemPrompt: Boolean = true,
+    val aiThinkingBudget: Int = -1,
+    val aiTemperature: Float = 0.3f,
+    val aiMaxOutputTokens: Int = 4096,
     val lastModifiedMillis: Long = System.currentTimeMillis()
 )
+
+const val DEFAULT_DROIDFORGE_SYSTEM_PROMPT: String =
+    "Bạn là trợ lý lập trình Android/Kotlin & NDK C++ tích hợp trong DroidForge Mobile IDE.\n" +
+    "Môi trường chạy trên điện thoại Android, build APK qua GitHub Actions (workflow .github/workflows/build-and-test.yml).\n" +
+    "Luôn trả lời bằng tiếng Việt ngắn gọn, kỹ thuật chuẩn xác.\n" +
+    "Sử dụng các hàm Function Calling (list_files, read_file) để kiểm tra cấu trúc và đọc file dự án trước khi đề xuất sửa lỗi.\n" +
+    "Khi sửa file có sẵn, ưu tiên gọi patch_file với target_block khớp chính xác để người dùng xem Diff và duyệt.\n" +
+    "Không tự ý xóa file nhị phân (.so, .apk, keystore) trừ khi người dùng yêu cầu rõ."
 
 data class GitHubRepoSummary(
     val id: Long,
@@ -232,7 +246,7 @@ data class IdeUiState(
     val errorBlocks: List<ErrorBlock> = emptyList(),
     val logFilter: LogFilter = LogFilter.ALL,
     val rangeAnchorLine: Int? = null,
-    val selectedGeminiModel: String = "gemini-3.8-flash",
+    val selectedGeminiModel: String = "gemini-3.5-flash-lite",
     val availableGeminiModels: List<GeminiModelOption> = defaultFreeFriendlyGeminiModels(),
     val isLoadingModels: Boolean = false,
     val chatMessages: List<ChatMessage> = emptyList(),
@@ -261,11 +275,11 @@ data class IdeUiState(
 )
 
 fun defaultFreeFriendlyGeminiModels(): List<GeminiModelOption> = listOf(
-    GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Nhanh, hỗ trợ coding & Function Calling (Free Tier)", true),
-    GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Siêu nhẹ, hạn mức cao (Free Tier)", true),
+    GeminiModelOption("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "Nhanh, ổn định, hỗ trợ Function Calling & Free Tier (khuyên dùng)", true),
+    GeminiModelOption("gemini-flash-lite-latest", "Gemini Flash-Lite Latest", "Phản hồi rất nhanh, hỗ trợ Free Tier", true),
+    GeminiModelOption("gemini-3.8-flash", "Gemini 3.8 Flash", "Hỗ trợ coding & Function Calling (có thể quá tải giờ cao điểm)", true),
     GeminiModelOption("gemini-helium", "Gemini Helium", "Cân bằng tốc độ & đa bước (Free Tier)", true),
     GeminiModelOption("gemini-4-hydrogen", "Gemini 4 Hydrogen", "Thế hệ mới, hỗ trợ Free Tier", true),
-    GeminiModelOption("gemini-2.5-flash", "Gemini 2.5 Flash", "Ổn định, hỗ trợ Free Tier", true),
-    GeminiModelOption("gemma-4-27b-it", "Gemma 4 (Open Weights)", "Miễn phí sử dụng", true),
+    GeminiModelOption("gemma-4-26b-a4b-it", "Gemma 4 26B", "Open Weights, miễn phí sử dụng", true),
     GeminiModelOption("gemini-4-carbon", "Gemini 4 Carbon", "Suy luận sâu (thường yêu cầu Pay-as-you-go)", false)
 )

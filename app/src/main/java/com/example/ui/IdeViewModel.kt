@@ -8,6 +8,7 @@ import com.example.core.background.AiBackgroundService
 import com.example.core.logparser.LogParser
 import com.example.core.security.VaultManager
 import com.example.data.remote.gemini.GeminiApiClient
+import com.example.data.remote.gemini.GeminiRequestOptions
 import com.example.data.remote.gemini.GeminiToolDelegate
 import com.example.data.remote.gemini.QuotaExceededException
 import com.example.data.remote.github.GitHubApiClient
@@ -16,6 +17,7 @@ import com.example.data.workspace.WorkspaceManager
 import com.example.model.AiPatchProposal
 import com.example.model.ChatMessage
 import com.example.model.ConnectionStatus
+import com.example.model.DEFAULT_DROIDFORGE_SYSTEM_PROMPT
 import com.example.model.FunctionCallChip
 import com.example.model.GeminiApiKeyEntry
 import com.example.model.GitHubRepoSummary
@@ -23,6 +25,7 @@ import com.example.model.GitPushConflictStrategy
 import com.example.model.GitPushMode
 import com.example.model.GitPushProgress
 import com.example.model.IdeTab
+import kotlinx.coroutines.CancellationException
 import com.example.model.IdeUiState
 import com.example.model.LogFilter
 import com.example.model.LogLevel
@@ -58,6 +61,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     val uiState: StateFlow<IdeUiState> = _uiState.asStateFlow()
 
     private var pipelineJob: Job? = null
+    private var aiJob: Job? = null
+    private var activeAiLiveProgressId: String? = null
     private var activeRunId: Long? = null
     private var activeCloudSessionId: String? = null
     private var lastRemoteVersionJson: String? = null
@@ -410,10 +415,99 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         sendAiPrompt("Hãy kiểm tra lỗi build dưới đây, đọc các file liên quan trong dự án và đề xuất patch sửa lỗi:\n```\n$errorText\n```")
     }
 
+    fun updateProjectAiSettings(
+        systemPrompt: String,
+        useSystemPrompt: Boolean,
+        thinkingBudget: Int,
+        temperature: Float,
+        maxOutputTokens: Int
+    ) {
+        val state = _uiState.value
+        val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId } ?: return
+        val updated = activeProject.copy(
+            aiSystemPrompt = systemPrompt.trim(),
+            useAiSystemPrompt = useSystemPrompt,
+            aiThinkingBudget = thinkingBudget,
+            aiTemperature = temperature.coerceIn(0f, 1.5f),
+            aiMaxOutputTokens = maxOutputTokens.coerceIn(256, 32768)
+        )
+        workspace.updateProjectConfig(updated)
+        _uiState.update {
+            it.copy(
+                projects = workspace.loadProjects(),
+                statusBanner = "Đã lưu cài đặt AI cho dự án ${updated.name}"
+            )
+        }
+    }
+
+    fun stopAiGeneration() {
+        val progressId = activeAiLiveProgressId
+        activeAiLiveProgressId = null
+        aiJob?.cancel()
+        aiJob = null
+        _uiState.update { current ->
+            val cleaned = if (progressId != null) {
+                current.chatMessages.filterNot { it.id == progressId }
+            } else {
+                current.chatMessages
+            }
+            val stoppedMsg = ChatMessage(
+                id = UUID.randomUUID().toString(),
+                isUser = false,
+                text = "Đã dừng phản hồi AI."
+            )
+            current.copy(
+                chatMessages = if (current.isAiThinking) cleaned + stoppedMsg else cleaned,
+                isAiThinking = false
+            )
+        }
+        stopBackgroundIfIdle()
+    }
+
+    fun clearChatConversation() {
+        aiJob?.cancel()
+        aiJob = null
+        activeAiLiveProgressId = null
+        _uiState.update {
+            it.copy(
+                chatMessages = listOf(
+                    ChatMessage(
+                        id = "welcome_msg",
+                        isUser = false,
+                        text = "Đã bắt đầu cuộc trò chuyện mới. Tôi có thể đọc cây thư mục, sửa code Kotlin/C++ NDK và kích hoạt build GitHub Actions cho bạn."
+                    )
+                ),
+                isAiThinking = false,
+                pendingPatches = emptyList(),
+                activeDiffPatch = null,
+                statusBanner = "Đã làm mới cuộc trò chuyện AI"
+            )
+        }
+        stopBackgroundIfIdle()
+    }
+
+    fun resendOrEditMessage(messageId: String, newText: String) {
+        val trimmed = newText.trim()
+        if (trimmed.isBlank()) return
+        if (_uiState.value.isAiThinking) {
+            stopAiGeneration()
+        }
+        _uiState.update { current ->
+            val idx = current.chatMessages.indexOfFirst { it.id == messageId }
+            val truncated = if (idx >= 0) current.chatMessages.take(idx) else current.chatMessages
+            current.copy(chatMessages = truncated)
+        }
+        sendAiPrompt(trimmed)
+    }
+
     fun sendAiPrompt(promptText: String) {
         val trimmed = promptText.trim()
         if (trimmed.isBlank() || _uiState.value.isAiThinking) return
         val state = _uiState.value
+        val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
+        val priorHistory = state.chatMessages
+            .filter { !it.isError && it.id != "welcome_msg" && it.id != activeAiLiveProgressId }
+
         if (state.hasUnsavedChanges && state.activeFilePath != null && !state.isBinaryFile) {
             workspace.writeTextFile(state.activeProjectId, state.activeFilePath, state.activeFileContent)
             _uiState.update { it.copy(hasUnsavedChanges = false) }
@@ -432,11 +526,26 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             attachedContext = attachedContext
         )
         val liveProgressId = UUID.randomUUID().toString()
+        activeAiLiveProgressId = liveProgressId
         val liveChips = mutableListOf<FunctionCallChip>()
+        val initialModel = _uiState.value.selectedGeminiModel
+        val initialThinkingMsg = ChatMessage(
+            id = liveProgressId,
+            isUser = false,
+            text = "Đang gửi yêu cầu tới $initialModel...",
+            toolChips = listOf(
+                FunctionCallChip(
+                    id = "init_wait",
+                    toolName = "model",
+                    label = "Đang chờ $initialModel phản hồi...",
+                    isCompleted = false
+                )
+            )
+        )
 
         _uiState.update {
             it.copy(
-                chatMessages = it.chatMessages + userMsg,
+                chatMessages = it.chatMessages + userMsg + initialThinkingMsg,
                 isAiThinking = true
             )
         }
@@ -449,6 +558,16 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                 appendLine(LogParser.formatAllErrorBlocks(state.errorBlocks).take(3500))
             }
         }
+
+        val effectiveSystemPrompt = activeProject?.aiSystemPrompt?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_DROIDFORGE_SYSTEM_PROMPT
+        val requestOptions = GeminiRequestOptions(
+            systemPrompt = effectiveSystemPrompt,
+            useSystemPrompt = activeProject?.useAiSystemPrompt ?: true,
+            thinkingBudget = activeProject?.aiThinkingBudget ?: -1,
+            temperature = activeProject?.aiTemperature ?: 0.3f,
+            maxOutputTokens = activeProject?.aiMaxOutputTokens ?: 4096
+        )
 
         val delegate = object : GeminiToolDelegate {
             override fun listFiles(path: String): String =
@@ -498,7 +617,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        viewModelScope.launch {
+        aiJob = viewModelScope.launch {
             val vaultState = _uiState.value.vaultKeys
             val orderedKeys = buildList {
                 val activeEntry = vaultState.geminiKeys.firstOrNull { it.id == vaultState.activeGeminiKeyId }
@@ -512,14 +631,17 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (orderedKeys.isEmpty()) {
+                activeAiLiveProgressId = null
                 val errMsg = ChatMessage(
                     id = UUID.randomUUID().toString(),
                     isUser = false,
-                    text = "Chưa có GEMINI_API_KEY. Hãy thêm key trong Tab Projects -> Vault hoặc nút Chọn API Key ở thanh trên."
+                    text = "Chưa có GEMINI_API_KEY. Hãy thêm key trong Tab Projects -> Vault hoặc nút Chọn API Key ở thanh trên.",
+                    isError = true
                 )
                 _uiState.update { current ->
+                    val cleaned = current.chatMessages.filterNot { it.id == liveProgressId }
                     current.copy(
-                        chatMessages = current.chatMessages + errMsg,
+                        chatMessages = cleaned + errMsg,
                         isAiThinking = false
                     )
                 }
@@ -548,6 +670,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         userPrompt = trimmed,
                         contextSummary = contextSummary,
                         delegate = delegate,
+                        options = requestOptions,
+                        conversationHistory = priorHistory,
                         onToolProgress = { chip ->
                             val existingIdx = liveChips.indexOfFirst { it.id == chip.id }
                             if (existingIdx >= 0) {
@@ -576,6 +700,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                     finalResult = attempt
                     val err = attempt.exceptionOrNull()
+                    if (err is CancellationException) throw err
                     if (attempt.isSuccess || err !is QuotaExceededException || idx == orderedKeys.lastIndex) {
                         break
                     }
@@ -608,7 +733,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         id = UUID.randomUUID().toString(),
                         isUser = false,
                         text = "Lỗi Gemini API: ${err.message ?: "Không xác định"}",
-                        toolChips = liveChips.toList()
+                        toolChips = liveChips.toList(),
+                        isError = true
                     )
                     _uiState.update { current ->
                         val cleaned = current.chatMessages.filterNot { it.id == liveProgressId }
@@ -618,7 +744,28 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                val errMsg = ChatMessage(
+                    id = UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = "Lỗi không mong muốn: ${e.message ?: e::class.java.simpleName}",
+                    toolChips = liveChips.toList(),
+                    isError = true
+                )
+                _uiState.update { current ->
+                    val cleaned = current.chatMessages.filterNot { it.id == liveProgressId }
+                    current.copy(
+                        chatMessages = cleaned + errMsg,
+                        isAiThinking = false
+                    )
+                }
             } finally {
+                if (activeAiLiveProgressId == liveProgressId) {
+                    activeAiLiveProgressId = null
+                }
+                aiJob = null
                 stopBackgroundIfIdle()
             }
         }
@@ -1995,6 +2142,9 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun removeGeminiKey(keyId: String) {
+        if (keyId == VaultManager.DEFAULT_GEMINI_KEY_ID) {
+            vault.dismissDefaultGeminiKey()
+        }
         val remaining = _uiState.value.vaultKeys.geminiKeys.filterNot { it.id == keyId }
         val nextActive = if (_uiState.value.vaultKeys.activeGeminiKeyId == keyId) {
             remaining.firstOrNull()?.id
@@ -2098,7 +2248,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         geminiKeys = updatedList,
                         geminiStatus = if (ok) ConnectionStatus.CONNECTED else ConnectionStatus.FAILED,
                         geminiMessage = msg
-                    )
+                    ),
+                    statusBanner = msg
                 )
             }
             if (ok && (targetEntry == null || targetEntry.id == _uiState.value.vaultKeys.activeGeminiKeyId)) {

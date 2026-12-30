@@ -2,16 +2,22 @@ package com.example.data.remote.gemini
 
 import com.example.data.remote.NetworkModule
 import com.example.model.AiPatchProposal
+import com.example.model.ChatMessage
+import com.example.model.DEFAULT_DROIDFORGE_SYSTEM_PROMPT
 import com.example.model.FunctionCallChip
 import com.example.model.GeminiModelOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.SocketTimeoutException
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 class QuotaExceededException(message: String) : IllegalStateException(message)
 
@@ -24,6 +30,14 @@ interface GeminiToolDelegate {
     suspend fun triggerBuild(): String
 }
 
+data class GeminiRequestOptions(
+    val systemPrompt: String = DEFAULT_DROIDFORGE_SYSTEM_PROMPT,
+    val useSystemPrompt: Boolean = true,
+    val thinkingBudget: Int = -1,
+    val temperature: Float = 0.3f,
+    val maxOutputTokens: Int = 4096
+)
+
 data class GeminiAgentResult(
     val assistantText: String,
     val toolChips: List<FunctionCallChip>,
@@ -32,9 +46,22 @@ data class GeminiAgentResult(
 
 class GeminiApiClient {
 
-    private val client = NetworkModule.httpClient
+    private val client = NetworkModule.httpClient.newBuilder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .build()
+    private val probeClient = NetworkModule.httpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .writeTimeout(15, TimeUnit.SECONDS)
+        .build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val baseUrl = "https://generativelanguage.googleapis.com/v1beta"
+
+    private fun scrubKey(text: String, apiKey: String): String {
+        return if (apiKey.isNotBlank()) text.replace(apiKey, "[REDACTED]") else text
+    }
 
     suspend fun fetchSupportedModels(apiKey: String): Result<List<GeminiModelOption>> =
         withContext(Dispatchers.IO) {
@@ -42,7 +69,7 @@ class GeminiApiClient {
                 require(apiKey.isNotBlank()) { "GEMINI_API_KEY trống" }
                 val url = "$baseUrl/models?key=$apiKey&pageSize=100"
                 val req = Request.Builder().url(url).get().build()
-                client.newCall(req).execute().use { resp ->
+                probeClient.newCall(req).execute().use { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
                         val msg = runCatching {
@@ -61,7 +88,19 @@ class GeminiApiClient {
                             methods.getString(it) == "generateContent"
                         }
                         if (!supportsGenerate) continue
-                        if (rawName.contains("embedding") || rawName.contains("aqa") || rawName.contains("imagen") || rawName.contains("tts")) {
+                        if (rawName.contains("embedding") ||
+                            rawName.contains("aqa") ||
+                            rawName.contains("imagen") ||
+                            rawName.contains("tts") ||
+                            rawName.contains("image") ||
+                            rawName.contains("nano-banana") ||
+                            rawName.contains("lyria") ||
+                            rawName.contains("transcribe") ||
+                            rawName.contains("deep-research") ||
+                            rawName.contains("robotics") ||
+                            rawName.contains("computer-use") ||
+                            rawName.contains("antigravity")
+                        ) {
                             continue
                         }
                         val displayName = obj.optString("displayName", rawName)
@@ -82,23 +121,78 @@ class GeminiApiClient {
                         )
                     }
                     options.sortedWith(
-                        compareByDescending<GeminiModelOption> { it.isFreeTierFriendly }
-                            .thenBy { it.id }
+                        compareBy<GeminiModelOption> {
+                            when (it.id) {
+                                "gemini-3.5-flash-lite" -> 0
+                                "gemini-flash-lite-latest" -> 1
+                                "gemini-3.8-flash" -> 2
+                                "gemini-helium" -> 3
+                                else -> if (it.isFreeTierFriendly) 4 else 5
+                            }
+                        }.thenBy { it.id }
                     )
                 }
+            }.recoverCatching { err ->
+                throw IllegalStateException(scrubKey(err.message ?: "Lỗi kết nối", apiKey), err)
             }
         }
 
-    suspend fun testConnection(apiKey: String, model: String = "gemini-3.8-flash"): Result<String> =
+    suspend fun testConnection(apiKey: String, model: String = "gemini-3.5-flash-lite"): Result<String> =
         withContext(Dispatchers.IO) {
             runCatching {
-                require(apiKey.isNotBlank()) { "GEMINI_API_KEY trống" }
-                val models = fetchSupportedModels(apiKey).getOrThrow()
-                val preferred = models.firstOrNull { it.id == model } ?: models.firstOrNull()
-                if (preferred != null) {
-                    "OK • ${models.size} mô hình khả dụng (gồm ${preferred.displayName})"
+                val trimmedKey = apiKey.trim()
+                require(trimmedKey.isNotBlank()) { "GEMINI_API_KEY trống" }
+                val models = fetchSupportedModels(trimmedKey).getOrElse { err ->
+                    val raw = scrubKey(err.message.orEmpty(), trimmedKey)
+                    val friendly = when {
+                        raw.contains("API key not valid", ignoreCase = true) || raw.contains("API_KEY_INVALID", ignoreCase = true) ->
+                            "Key không hợp lệ với Google AI Studio API ($raw). Lưu ý: key AI Studio tiêu chuẩn thường bắt đầu bằng AIza..."
+                        raw.contains("403") || raw.contains("PERMISSION_DENIED", ignoreCase = true) ->
+                            "Key bị từ chối quyền truy cập (403): $raw"
+                        raw.contains("401") || raw.contains("UNAUTHENTICATED", ignoreCase = true) ->
+                            "Key chưa được xác thực (401): $raw"
+                        else -> raw.ifBlank { "Lỗi kết nối Gemini API" }
+                    }
+                    throw IllegalStateException(friendly)
+                }
+
+                // Live ping the selected model so 503/404/timeout are caught immediately
+                val targetModel = model.ifBlank { "gemini-3.5-flash-lite" }
+                val pingBody = JSONObject().put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put("parts", JSONArray().put(JSONObject().put("text", "OK")))
+                    )
+                )
+                val pingUrl = "$baseUrl/models/$targetModel:generateContent?key=$trimmedKey"
+                val pingReq = Request.Builder()
+                    .url(pingUrl)
+                    .post(pingBody.toString().toRequestBody(jsonMediaType))
+                    .build()
+
+                val pingError = runCatching {
+                    probeClient.newCall(pingReq).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            null
+                        } else {
+                            val body = resp.body?.string().orEmpty()
+                            val msg = runCatching {
+                                JSONObject(body).getJSONObject("error").getString("message")
+                            }.getOrDefault("HTTP ${resp.code}")
+                            "HTTP ${resp.code}: ${scrubKey(msg, trimmedKey)}"
+                        }
+                    }
+                }.getOrElse { ex ->
+                    if (ex is SocketTimeoutException) "Quá thời gian phản hồi (>15s)"
+                    else scrubKey(ex.message ?: "Lỗi mạng", trimmedKey)
+                }
+
+                if (pingError == null) {
+                    "OK • Key hợp lệ (${models.size} model) & $targetModel phản hồi tốt"
                 } else {
-                    "Kết nối thành công"
+                    throw IllegalStateException(
+                        "Key hợp lệ (${models.size} model) nhưng $targetModel đang lỗi ($pingError). Hãy đổi sang gemini-3.5-flash-lite."
+                    )
                 }
             }
         }
@@ -109,12 +203,26 @@ class GeminiApiClient {
         userPrompt: String,
         contextSummary: String,
         delegate: GeminiToolDelegate,
-        onToolProgress: (FunctionCallChip) -> Unit
+        onToolProgress: (FunctionCallChip) -> Unit,
+        options: GeminiRequestOptions = GeminiRequestOptions(),
+        conversationHistory: List<ChatMessage> = emptyList()
     ): Result<GeminiAgentResult> = withContext(Dispatchers.IO) {
         runCatching {
             require(apiKey.isNotBlank()) { "Vui lòng nhập GEMINI_API_KEY trong Tab Projects -> Vault." }
 
             val contents = JSONArray()
+            val cleanHistory = conversationHistory
+                .filter { !it.isError && it.id != "welcome_msg" && it.text.isNotBlank() }
+                .takeLast(16)
+            for (msg in cleanHistory) {
+                contents.put(
+                    JSONObject().apply {
+                        put("role", if (msg.isUser) "user" else "model")
+                        put("parts", JSONArray().put(JSONObject().put("text", msg.text.take(6000))))
+                    }
+                )
+            }
+
             val fullUserText = buildString {
                 if (contextSummary.isNotBlank()) {
                     appendLine("[Ngữ cảnh IDE hiện tại]")
@@ -133,32 +241,35 @@ class GeminiApiClient {
             val collectedChips = mutableListOf<FunctionCallChip>()
             val collectedProposals = mutableListOf<AiPatchProposal>()
             var finalAssistantText = ""
+            var includeThinkingConfig = options.thinkingBudget >= 0
 
             // Multi-turn function calling loop (max 8 rounds)
             for (round in 0 until 8) {
-                val requestBody = JSONObject().apply {
-                    put("system_instruction", buildSystemInstruction())
-                    put("contents", contents)
-                    put("tools", buildToolDeclarations())
-                }
-                val url = "$baseUrl/models/$model:generateContent?key=$apiKey"
-                val req = Request.Builder()
-                    .url(url)
-                    .post(requestBody.toString().toRequestBody(jsonMediaType))
-                    .build()
-
-                val responseJson = client.newCall(req).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) {
-                        val errMsg = runCatching {
-                            JSONObject(body).getJSONObject("error").getString("message")
-                        }.getOrDefault("Gemini API lỗi HTTP ${resp.code}")
-                        if (resp.code == 429) {
-                            throw QuotaExceededException("Hết quota/RPM (429): $errMsg")
-                        }
-                        throw IllegalStateException(errMsg)
+                coroutineContext.ensureActive()
+                val responseJson = executeGenerateContent(
+                    apiKey = apiKey,
+                    model = model,
+                    contents = contents,
+                    options = options,
+                    includeThinkingConfig = includeThinkingConfig
+                ).getOrElse { err ->
+                    val msg = err.message.orEmpty()
+                    val thinkingRejected = includeThinkingConfig &&
+                        (msg.contains("thinking", ignoreCase = true) ||
+                            msg.contains("thinkingConfig", ignoreCase = true) ||
+                            msg.contains("thinking_budget", ignoreCase = true))
+                    if (thinkingRejected) {
+                        includeThinkingConfig = false
+                        executeGenerateContent(
+                            apiKey = apiKey,
+                            model = model,
+                            contents = contents,
+                            options = options,
+                            includeThinkingConfig = false
+                        ).getOrThrow()
+                    } else {
+                        throw err
                     }
-                    JSONObject(body)
                 }
 
                 val candidates = responseJson.optJSONArray("candidates")
@@ -175,7 +286,7 @@ class GeminiApiClient {
 
                 for (i in 0 until parts.length()) {
                     val part = parts.getJSONObject(i)
-                    if (part.has("text")) {
+                    if (part.has("text") && !part.optBoolean("thought", false)) {
                         textAccumulator.append(part.getString("text"))
                     }
                     if (part.has("functionCall")) {
@@ -301,14 +412,67 @@ class GeminiApiClient {
         }
     }
 
-    private fun buildSystemInstruction(): JSONObject {
-        val prompt = """
-            Bạn là trợ lý lập trình Android/NDK C++ chuyên sâu tích hợp trong DroidForge Mobile IDE.
-            Luôn dùng tiếng Việt ngắn gọn, kỹ thuật chuẩn xác.
-            Sử dụng các hàm Function Calling được cung cấp để đọc file dự án trước khi đề xuất sửa lỗi.
-            Khi sửa file có sẵn, ưu tiên gọi `patch_file` với `target_block` khớp chính xác nội dung cần thay đổi để người dùng xem Diff và duyệt.
-            Không tự ý xóa file nhị phân `.so` trừ khi người dùng yêu cầu.
-        """.trimIndent()
+    private fun executeGenerateContent(
+        apiKey: String,
+        model: String,
+        contents: JSONArray,
+        options: GeminiRequestOptions,
+        includeThinkingConfig: Boolean
+    ): Result<JSONObject> = runCatching {
+        val generationConfig = JSONObject().apply {
+            put("temperature", options.temperature.toDouble().coerceIn(0.0, 2.0))
+            put("maxOutputTokens", options.maxOutputTokens.coerceIn(256, 32768))
+            if (includeThinkingConfig && options.thinkingBudget >= 0) {
+                put(
+                    "thinkingConfig",
+                    JSONObject().put("thinkingBudget", options.thinkingBudget)
+                )
+            }
+        }
+        val requestBody = JSONObject().apply {
+            if (options.useSystemPrompt && options.systemPrompt.isNotBlank()) {
+                put("system_instruction", buildSystemInstruction(options.systemPrompt))
+            }
+            put("contents", contents)
+            put("tools", buildToolDeclarations())
+            put("generationConfig", generationConfig)
+        }
+        val url = "$baseUrl/models/$model:generateContent?key=$apiKey"
+        val req = Request.Builder()
+            .url(url)
+            .post(requestBody.toString().toRequestBody(jsonMediaType))
+            .build()
+
+        try {
+            client.newCall(req).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val errMsg = runCatching {
+                        JSONObject(body).getJSONObject("error").getString("message")
+                    }.getOrDefault("Gemini API lỗi HTTP ${resp.code}")
+                    val safeMsg = scrubKey(errMsg, apiKey)
+                    if (resp.code == 429) {
+                        throw QuotaExceededException("Hết quota/RPM (429): $safeMsg")
+                    }
+                    val hint = when (resp.code) {
+                        503 -> "Model $model đang quá tải (503). Hãy đổi sang gemini-3.5-flash-lite hoặc thử lại sau. ($safeMsg)"
+                        404 -> "Model $model không còn khả dụng (404). Hãy đổi sang gemini-3.5-flash-lite. ($safeMsg)"
+                        else -> "HTTP ${resp.code}: $safeMsg"
+                    }
+                    throw IllegalStateException(hint)
+                }
+                JSONObject(body)
+            }
+        } catch (ste: SocketTimeoutException) {
+            throw IllegalStateException("Quá thời gian chờ phản hồi từ $model (>35s). Hãy thử đổi sang gemini-3.5-flash-lite.", ste)
+        } catch (t: Throwable) {
+            if (t is QuotaExceededException || t is IllegalStateException) throw t
+            throw IllegalStateException(scrubKey(t.message ?: "Lỗi kết nối Gemini API", apiKey), t)
+        }
+    }
+
+    private fun buildSystemInstruction(customPrompt: String): JSONObject {
+        val prompt = customPrompt.trim().ifBlank { DEFAULT_DROIDFORGE_SYSTEM_PROMPT }
         return JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))
     }
 
