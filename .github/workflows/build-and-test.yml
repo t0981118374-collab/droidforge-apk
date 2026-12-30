@@ -60,19 +60,25 @@ jobs:
 
       - name: Build APK
         env:
-          KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          CI_BUILD_TYPE: ${{ inputs.build_type }}
+          CI_KEYSTORE_PATH: ${{ secrets.KEYSTORE_PATH }}
+          CI_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          CI_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ "${{ inputs.build_type }}" = "release" ]; then
-            if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
-              echo "Chưa cấu hình STORE_PASSWORD/KEY_PASSWORD trong GitHub Secrets. Chuyển sang assembleDebug."
-              ./gradlew assembleDebug --no-daemon
-            else
-              ./gradlew assembleRelease --no-daemon
-            fi
+          unset KEYSTORE_PATH STORE_PASSWORD KEY_PASSWORD
+          if [ "$CI_BUILD_TYPE" = "release" ] && \
+             [ -n "$CI_KEYSTORE_PATH" ] && \
+             [ -n "$CI_STORE_PASSWORD" ] && \
+             [ -n "$CI_KEY_PASSWORD" ]; then
+            export KEYSTORE_PATH="$CI_KEYSTORE_PATH"
+            export STORE_PASSWORD="$CI_STORE_PASSWORD"
+            export KEY_PASSWORD="$CI_KEY_PASSWORD"
+            ./gradlew assembleRelease --no-daemon --stacktrace
           else
-            ./gradlew assembleDebug --no-daemon
+            if [ "$CI_BUILD_TYPE" = "release" ]; then
+              echo "Chưa cấu hình đủ KEYSTORE_PATH/STORE_PASSWORD/KEY_PASSWORD trong GitHub Secrets. Chuyển sang assembleDebug."
+            fi
+            ./gradlew assembleDebug --no-daemon --stacktrace
           fi
 
       - name: Find APK output
