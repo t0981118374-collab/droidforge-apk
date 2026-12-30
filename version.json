@@ -1,6 +1,6 @@
 {
   "projectVersion": 1,
-  "updatedAt": "2026-12-30T06:58:00Z",
+  "updatedAt": "2026-12-30T08:47:44Z",
   "directories": [
     ".github\/",
     ".github\/workflows\/",
@@ -55,476 +55,476 @@
     {
       "path": ".env.example",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "d07fe5b77ce3eb79c4de42fd3eb563490b365a78",
       "sizeBytes": 966
     },
     {
       "path": ".github\/workflows\/build-and-test.yml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "ba648ac002550d382b035ca64e1dcbf39777160e",
       "sizeBytes": 3554
     },
     {
       "path": "app\/build.gradle.kts",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "d69280d283e9a9204b577b0f6a043dec13f6eb74",
       "sizeBytes": 7187
     },
     {
       "path": "app\/proguard-rules.pro",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "4b5fc1cf3d858552d0c007f6b9653d9d1a3bb00f",
       "sizeBytes": 751
     },
     {
       "path": "app\/src\/androidTest\/java\/com\/example\/ExampleInstrumentedTest.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "e774b99b7f23bfdadd3e4c4ddff40db297c24ba1",
       "sizeBytes": 643
     },
     {
       "path": "app\/src\/main\/AndroidManifest.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "ed412d734706d8638bff261e0dbd08789e8d2678",
       "sizeBytes": 2388
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/MainActivity.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "e1280f902a3396550fa1ca921f39590e0b0281fb",
       "sizeBytes": 767
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/core\/background\/AiBackgroundService.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "f70acf4f07f343a546bb9154027d0291e9ffa198",
       "sizeBytes": 9727
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/core\/logparser\/LogParser.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "0708eb6b102c5a1f8eeae1af9657f927ad2ed80a",
       "sizeBytes": 4337
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/core\/security\/VaultManager.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "4fd222396087e5c2458a5796418fbe392ebf7b63",
       "sizeBytes": 10317
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/data\/remote\/NetworkModule.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "3c13767dab47c0a14d8080a6d2c3e018ac6e67ff",
       "sizeBytes": 443
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/data\/remote\/gemini\/GeminiApiClient.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "153a078812dc1c59818b705a1c92b799b970d8b2",
       "sizeBytes": 26365
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/data\/remote\/github\/GitHubApiClient.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "5626de203516bad3d214c887b29fb6885969f36f",
       "sizeBytes": 40153
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/data\/remote\/spawndroid\/SpawndroidApiClient.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "93ef0e91e96a7027ac0964123e36815ac918a098",
       "sizeBytes": 5529
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/data\/workspace\/WorkspaceManager.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "4612ab754d776ec042c686ba21cd5b5af242d73d",
       "sizeBytes": 51561
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/model\/IdeModels.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "5c99862b8308fed32511d0de1b77404ad7950b8a",
       "sizeBytes": 9785
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/IdeApp.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a17d9165837855e3d389fd5273e6358568541012",
       "sizeBytes": 18185
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/IdeViewModel.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "444116397dc21fbc5f5be24dffcad7c380bfde3d",
       "sizeBytes": 99399
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/ai\/AiAssistantScreen.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "c7844673a80f880bce82f248eae64fff0c7f6a38",
       "sizeBytes": 48798
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/ai\/AiSettingsSheet.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "17790b0b7b8fc845f11651ab99ff4e4695871a1f",
       "sizeBytes": 18277
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/ai\/DiffViewerSheet.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "298babcb98e653f13f873546947766a3edf92b80",
       "sizeBytes": 9890
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/editor\/BinaryInspectorCard.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a62a3a7ce4200b237891364f662af8d06acac1f0",
       "sizeBytes": 10653
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/editor\/CodeEditorWebView.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "31636fe47794a84b0a32619e906ee4e591dc6395",
       "sizeBytes": 19880
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/editor\/EditorScreen.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "796374b2545c3611eb6f75041e2cfc50d0e6a030",
       "sizeBytes": 30937
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/projects\/GitPushSheet.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "3a732c3348b33d5b17d0a394f1002ad880edd236",
       "sizeBytes": 34021
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/projects\/ProjectsScreen.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "c3b8bcdebd77e1a8bf38439455d92d17c3e97121",
       "sizeBytes": 73386
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/projects\/SelfHostCard.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "0d61c3affc78664a52f36ae127a8c123230335fe",
       "sizeBytes": 8346
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/runner\/RunnerScreen.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "29a8d4c3d2b0a796b81691e8ff30e9aa3c2fd947",
       "sizeBytes": 60099
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/theme\/Color.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "88fbbd3561b1d27c96bb15b7d8a63140cae68f98",
       "sizeBytes": 713
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/theme\/Theme.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "db74d187fb0ca3a47415779b061049e4fe1e3919",
       "sizeBytes": 2603
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/theme\/Type.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "02b5abc0a4b446635cfd2d25244ee8f4f4473dfd",
       "sizeBytes": 2876
     },
     {
       "path": "app\/src\/main\/java\/com\/example\/ui\/welcome\/WelcomeScreen.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "b54c0c1f9df48e3d4b342b53383c348fac43f4e2",
       "sizeBytes": 33950
     },
     {
       "path": "app\/src\/main\/res\/drawable\/ic_launcher_art_1798561625231.jpg",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "ea753246ffc7a18abf541fc873508d80a3718b2f",
       "sizeBytes": 359786
     },
     {
       "path": "app\/src\/main\/res\/drawable\/ic_launcher_background.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "f7cd047b4d80a0600a1573434ef12a23ce30f48d",
       "sizeBytes": 330
     },
     {
       "path": "app\/src\/main\/res\/drawable\/ic_launcher_foreground.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "5722b68b7071973b22580fed78d164bcc42842c5",
       "sizeBytes": 297
     },
     {
       "path": "app\/src\/main\/res\/font\/inter.ttf",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "bbafc338617e3339c7f86dbbb368df2e3eb20c95",
       "sizeBytes": 66592
     },
     {
       "path": "app\/src\/main\/res\/font\/jetbrains_mono.ttf",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a0ae7f1a4a6f0dcdf4e3742323390270496fa741",
       "sizeBytes": 57404
     },
     {
       "path": "app\/src\/main\/res\/font\/plus_jakarta_sans.ttf",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "14e086dc35940e653203e21e9999886f3d5ab052",
       "sizeBytes": 29468
     },
     {
       "path": "app\/src\/main\/res\/mipmap-anydpi-v26\/ic_launcher.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "6685d5e069a29bbb3b8f23e225ebfe37c6541f66",
       "sizeBytes": 273
     },
     {
       "path": "app\/src\/main\/res\/mipmap-anydpi-v26\/ic_launcher_round.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "6685d5e069a29bbb3b8f23e225ebfe37c6541f66",
       "sizeBytes": 273
     },
     {
       "path": "app\/src\/main\/res\/mipmap-hdpi\/ic_launcher.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "ae3c6221fed78a47e2e3a08a5b08b8c36a78ada5",
       "sizeBytes": 12308
     },
     {
       "path": "app\/src\/main\/res\/mipmap-hdpi\/ic_launcher_round.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "c94ae45ec4b05872498ae65458842189ea078b6c",
       "sizeBytes": 12607
     },
     {
       "path": "app\/src\/main\/res\/mipmap-mdpi\/ic_launcher.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "6a8f3e02befe8953ba16602b2a93682371f3b148",
       "sizeBytes": 9713
     },
     {
       "path": "app\/src\/main\/res\/mipmap-mdpi\/ic_launcher_round.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "d8096e76a7e456e31c4ea05ae27cc3df87ddb646",
       "sizeBytes": 9904
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xhdpi\/ic_launcher.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "b48ae72834b2e2e9c3093652cdf73e0bcdc0c666",
       "sizeBytes": 15607
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xhdpi\/ic_launcher_round.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "c4cf9c26499a7a79aebd1471b4b82e94cb44bbb1",
       "sizeBytes": 16051
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xxhdpi\/ic_launcher.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "626822de83a0f320bf200a3e9e32c64ac4a4782c",
       "sizeBytes": 24766
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xxhdpi\/ic_launcher_round.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "9045bd5c00b9f3b4052a0add342f5be7307abe72",
       "sizeBytes": 24911
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xxxhdpi\/ic_launcher.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "9049fa0b9cf816947b06f043c612d91248b1d9d0",
       "sizeBytes": 38332
     },
     {
       "path": "app\/src\/main\/res\/mipmap-xxxhdpi\/ic_launcher_round.png",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "5dfb517425e2c882c57cacdfa6d0f9e71f3be949",
       "sizeBytes": 37289
     },
     {
       "path": "app\/src\/main\/res\/values\/colors.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "72dd26dce84f98a733e2beeb70b051c386ebaefe",
       "sizeBytes": 379
     },
     {
       "path": "app\/src\/main\/res\/values\/strings.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "2cc05d2d9e3118a457a247c62e927e5570418fc6",
       "sizeBytes": 1032
     },
     {
       "path": "app\/src\/main\/res\/values\/themes.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "013af097bb85b7c5cedde3d5256f82d3c6ff2fa6",
       "sizeBytes": 155
     },
     {
       "path": "app\/src\/main\/res\/xml\/backup_rules.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "d9d92d1cc5fb1b2adade73c3b12cd52cd784b3ee",
       "sizeBytes": 479
     },
     {
       "path": "app\/src\/main\/res\/xml\/data_extraction_rules.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a0cc9ce7747f4762d0577fc4b99d662a3a58c859",
       "sizeBytes": 552
     },
     {
       "path": "app\/src\/main\/res\/xml\/file_paths.xml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "cf93d21367695a03ea695a6f89045d3353e4ed15",
       "sizeBytes": 186
     },
     {
       "path": "app\/src\/test\/java\/com\/example\/ExampleRobolectricTest.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a30df87329646a731dc4f801d28c375b71459e55",
       "sizeBytes": 614
     },
     {
       "path": "app\/src\/test\/java\/com\/example\/ExampleUnitTest.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "10f6a7c58abe35449aa77ebff4e63359a4b37abd",
       "sizeBytes": 325
     },
     {
       "path": "app\/src\/test\/java\/com\/example\/IdeCoreLogicTest.kt",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "01108f1fa20af5dc7d1dce1e5e577d98bb7e0a08",
       "sizeBytes": 11685
     },
     {
       "path": "app\/src\/test\/resources\/robolectric.properties",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "0057334e75a5ae9765f7499263c160f42077a05c",
       "sizeBytes": 102
     },
     {
       "path": "build.gradle.kts",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a4fb191b7deeaf558e76157d4decc1fd9de83d68",
       "sizeBytes": 361
     },
     {
       "path": "gradle.properties",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "026a0e9477a87189ed5d33ec9246ca66117fc323",
       "sizeBytes": 1546
     },
     {
       "path": "gradle\/libs.versions.toml",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "80f1e726949de01be43a1552bde52154d7fa292d",
       "sizeBytes": 6979
     },
     {
       "path": "gradle\/wrapper\/gradle-wrapper.jar",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "acb0e15fdf618e7342f7fcf9306356c8e18b62ce",
       "sizeBytes": 46175
     },
     {
       "path": "gradle\/wrapper\/gradle-wrapper.properties",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "a62f80fc9b2ee50067b8e05e036d6b970005310d",
       "sizeBytes": 252
     },
     {
       "path": "gradlew",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "db4497934951ffdd9f8ff35551b6d6537b79d4c1",
       "sizeBytes": 8618
     },
     {
       "path": "metadata.json",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "4edecf6bae2be4fa50bf4b149bd9d8f811360d8c",
       "sizeBytes": 274
     },
     {
       "path": "settings.gradle.kts",
       "version": 1,
-      "modifiedAt": "2026-12-30T06:58:00Z",
+      "modifiedAt": "2026-12-30T08:47:44Z",
       "sha1": "31722c4019b57c5c2ea3098b017d2c0c96a78202",
       "sizeBytes": 550
     }
