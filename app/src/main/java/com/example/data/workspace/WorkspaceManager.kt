@@ -33,6 +33,7 @@ class WorkspaceManager(private val context: Context) {
         private const val PREFS_NAME = "droidforge_session"
         private const val KEY_LAST_ACTIVE_PROJECT_ID = "last_active_project_id"
         private const val KEY_DEFAULT_PROJECTS_INITIALIZED = "default_projects_initialized"
+        private val META_LOCK = Any()
     }
 
     private val sessionPrefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -70,31 +71,38 @@ class WorkspaceManager(private val context: Context) {
      * If the user later deletes it, it will NOT be forcibly recreated on restart.
      */
     fun ensureDefaultProjects(): List<ProjectConfig> {
-        val existing = loadProjects()
-        if (hasInitializedDefaultProjects()) {
-            return existing
-        }
-        if (existing.isNotEmpty()) {
-            // Upgrade path for existing installs: ensure Self-Host exists once at the front if missing
-            val selfHost = if (hasBundledSelfSource() && existing.none { it.id == SELF_HOST_PROJECT_ID }) {
-                extractSelfHostEntry(existing, prepend = true)
+        synchronized(META_LOCK) {
+            val existing = loadProjects()
+            if (hasInitializedDefaultProjects()) {
+                return existing
+            }
+            if (existing.isNotEmpty()) {
+                val selfHost = if (hasBundledSelfSource() && existing.none { it.id == SELF_HOST_PROJECT_ID }) {
+                    extractSelfHostEntryLocked(prepend = true)
+                } else {
+                    existing
+                }
+                markDefaultProjectsInitialized()
+                return selfHost
+            }
+
+            val initial = if (hasBundledSelfSource()) {
+                extractSelfHostEntryLocked(prepend = true)
             } else {
-                existing
+                ensureStarterProject()
             }
             markDefaultProjectsInitialized()
-            return selfHost
+            return initial
         }
-
-        val initial = if (hasBundledSelfSource()) {
-            extractSelfHostEntry(emptyList(), prepend = true)
-        } else {
-            ensureStarterProject()
-        }
-        markDefaultProjectsInitialized()
-        return initial
     }
 
-    private fun extractSelfHostEntry(existing: List<ProjectConfig>, prepend: Boolean): List<ProjectConfig> {
+    private fun extractSelfHostEntryLocked(prepend: Boolean): List<ProjectConfig> {
+        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
+        // Re-read inside lock after extraction so concurrently created projects are never lost
+        val current = loadProjects()
+        if (extracted <= 0 || current.any { it.id == SELF_HOST_PROJECT_ID }) {
+            return current
+        }
         val config = ProjectConfig(
             id = SELF_HOST_PROJECT_ID,
             name = "DroidForge Self-Host",
@@ -104,43 +112,45 @@ class WorkspaceManager(private val context: Context) {
             branch = "main",
             lastModifiedMillis = System.currentTimeMillis()
         )
-        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
-        if (extracted <= 0) return existing
-        val updated = if (prepend) listOf(config) + existing else existing + config
+        val updated = if (prepend) listOf(config) + current else current + config
         saveProjects(updated)
         return updated
     }
 
     fun ensureStarterTemplateProject(): ProjectConfig {
-        val existing = loadProjects()
-        existing.firstOrNull { it.id == STARTER_PROJECT_ID }?.let { return it }
-        val starter = ProjectConfig(
-            id = STARTER_PROJECT_ID,
-            name = "NDK Vision Starter",
-            packageName = "com.example.ndkvision",
-            githubOwner = "your-github-user",
-            githubRepo = "ndk-vision-starter",
-            branch = "main",
-            lastModifiedMillis = System.currentTimeMillis()
-        )
-        val root = projectDir(STARTER_PROJECT_ID).apply { mkdirs() }
-        writeStarterFiles(root)
-        syncVersionJson(STARTER_PROJECT_ID)
-        saveProjects(existing + starter)
-        return starter
+        synchronized(META_LOCK) {
+            val existing = loadProjects()
+            existing.firstOrNull { it.id == STARTER_PROJECT_ID }?.let { return it }
+            val starter = ProjectConfig(
+                id = STARTER_PROJECT_ID,
+                name = "NDK Vision Starter",
+                packageName = "com.example.ndkvision",
+                githubOwner = "your-github-user",
+                githubRepo = "ndk-vision-starter",
+                branch = "main",
+                lastModifiedMillis = System.currentTimeMillis()
+            )
+            val root = projectDir(STARTER_PROJECT_ID).apply { mkdirs() }
+            writeStarterFiles(root)
+            syncVersionJson(STARTER_PROJECT_ID)
+            saveProjects(existing + starter)
+            return starter
+        }
     }
 
     fun deleteProject(projectId: String): Boolean {
-        val existing = loadProjects()
-        val target = existing.firstOrNull { it.id == projectId }
-        val dir = projectDir(projectId)
-        val deletedDir = if (dir.exists()) dir.deleteRecursively() else true
-        val remaining = existing.filterNot { it.id == projectId }
-        saveProjects(remaining)
-        if (getLastActiveProjectId() == projectId) {
-            setLastActiveProjectId(null)
+        synchronized(META_LOCK) {
+            val existing = loadProjects()
+            val target = existing.firstOrNull { it.id == projectId }
+            val dir = projectDir(projectId)
+            val deletedDir = if (dir.exists()) dir.deleteRecursively() else true
+            val remaining = existing.filterNot { it.id == projectId }
+            saveProjects(remaining)
+            if (getLastActiveProjectId() == projectId) {
+                setLastActiveProjectId(null)
+            }
+            return (target != null) && deletedDir
         }
-        return (target != null) && deletedDir
     }
 
     fun ensureStarterProject(): List<ProjectConfig> {
@@ -188,55 +198,59 @@ class WorkspaceManager(private val context: Context) {
 
     fun ensureSelfHostedProject(): ProjectConfig? {
         if (!hasBundledSelfSource()) return null
-        val projects = loadProjects()
-        val existing = projects.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
-        val root = projectDir(SELF_HOST_PROJECT_ID)
-        if (existing != null && root.exists() && (root.listFiles()?.isNotEmpty() == true)) {
-            return existing
+        synchronized(META_LOCK) {
+            val projects = loadProjects()
+            val existing = projects.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
+            val root = projectDir(SELF_HOST_PROJECT_ID)
+            if (existing != null && root.exists() && (root.listFiles()?.isNotEmpty() == true)) {
+                return existing
+            }
+            val config = existing ?: ProjectConfig(
+                id = SELF_HOST_PROJECT_ID,
+                name = "DroidForge Self-Host",
+                packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
+                githubOwner = "",
+                githubRepo = "droidforge",
+                branch = "main",
+                lastModifiedMillis = System.currentTimeMillis()
+            )
+            val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
+            if (extracted <= 0) return null
+            val current = loadProjects()
+            if (current.none { it.id == SELF_HOST_PROJECT_ID }) {
+                saveProjects(listOf(config) + current)
+            } else {
+                touchProject(SELF_HOST_PROJECT_ID)
+            }
+            return config
         }
-        val config = existing ?: ProjectConfig(
-            id = SELF_HOST_PROJECT_ID,
-            name = "DroidForge Self-Host",
-            packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
-            githubOwner = "",
-            githubRepo = "droidforge",
-            branch = "main",
-            lastModifiedMillis = System.currentTimeMillis()
-        )
-        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = false)
-        if (extracted <= 0) return null
-        if (existing == null) {
-            saveProjects(projects + config)
-        } else {
-            touchProject(SELF_HOST_PROJECT_ID)
-        }
-        return config
     }
 
     fun restoreSelfHostedProject(): Pair<ProjectConfig, Int>? {
         if (!hasBundledSelfSource()) return null
-        val projects = loadProjects()
-        val existing = projects.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
-        val config = (existing ?: ProjectConfig(
-            id = SELF_HOST_PROJECT_ID,
-            name = "DroidForge Self-Host",
-            packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
-            githubOwner = "",
-            githubRepo = "droidforge",
-            branch = "main",
-            lastModifiedMillis = System.currentTimeMillis()
-        )).copy(lastModifiedMillis = System.currentTimeMillis())
+        synchronized(META_LOCK) {
+            val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = true)
+            if (extracted <= 0) return null
+            val current = loadProjects()
+            val existing = current.firstOrNull { it.id == SELF_HOST_PROJECT_ID }
+            val config = (existing ?: ProjectConfig(
+                id = SELF_HOST_PROJECT_ID,
+                name = "DroidForge Self-Host",
+                packageName = "com.aistudio.droidforge.m4k9xp.iryddv",
+                githubOwner = "",
+                githubRepo = "droidforge",
+                branch = "main",
+                lastModifiedMillis = System.currentTimeMillis()
+            )).copy(lastModifiedMillis = System.currentTimeMillis())
 
-        val extracted = extractSelfSourceToProject(SELF_HOST_PROJECT_ID, clearExisting = true)
-        if (extracted <= 0) return null
-
-        val updatedList = if (existing == null) {
-            projects + config
-        } else {
-            projects.map { if (it.id == SELF_HOST_PROJECT_ID) config else it }
+            val updatedList = if (existing == null) {
+                listOf(config) + current
+            } else {
+                current.map { if (it.id == SELF_HOST_PROJECT_ID) config else it }
+            }
+            saveProjects(updatedList)
+            return config to extracted
         }
-        saveProjects(updatedList)
-        return config to extracted
     }
 
     private fun extractSelfSourceToProject(projectId: String, clearExisting: Boolean): Int {
@@ -453,7 +467,12 @@ class WorkspaceManager(private val context: Context) {
                       java-version: "17"
 
                   - name: Setup Android SDK & NDK (hỗ trợ .so)
-                    uses: android-actions/setup-android@v3
+                    uses: android-actions/setup-android@v4
+                    with:
+                      packages: platform-tools
+
+                  - name: Accept SDK licenses
+                    run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
 
                   - name: Cache Gradle
                     uses: gradle/actions/setup-gradle@v4
@@ -548,25 +567,33 @@ class WorkspaceManager(private val context: Context) {
     }
 
     fun saveProjects(projects: List<ProjectConfig>) {
-        val arr = JSONArray()
-        projects.forEach { p ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", p.id)
-                    put("name", p.name)
-                    put("packageName", p.packageName)
-                    put("githubOwner", p.githubOwner)
-                    put("githubRepo", p.githubRepo)
-                    put("branch", p.branch)
-                    put("preferredAiModel", p.preferredAiModel)
-                    if (!p.preferredGeminiKeyId.isNullOrBlank()) {
-                        put("preferredGeminiKeyId", p.preferredGeminiKeyId)
+        synchronized(META_LOCK) {
+            val arr = JSONArray()
+            projects.forEach { p ->
+                arr.put(
+                    JSONObject().apply {
+                        put("id", p.id)
+                        put("name", p.name)
+                        put("packageName", p.packageName)
+                        put("githubOwner", p.githubOwner)
+                        put("githubRepo", p.githubRepo)
+                        put("branch", p.branch)
+                        put("preferredAiModel", p.preferredAiModel)
+                        if (!p.preferredGeminiKeyId.isNullOrBlank()) {
+                            put("preferredGeminiKeyId", p.preferredGeminiKeyId)
+                        }
+                        put("lastModifiedMillis", p.lastModifiedMillis)
                     }
-                    put("lastModifiedMillis", p.lastModifiedMillis)
-                }
-            )
+                )
+            }
+            workspacesRoot.mkdirs()
+            val tempFile = File(workspacesRoot, "projects.json.tmp")
+            tempFile.writeText(arr.toString(2), Charsets.UTF_8)
+            if (!tempFile.renameTo(projectsMetaFile)) {
+                projectsMetaFile.writeText(arr.toString(2), Charsets.UTF_8)
+                tempFile.delete()
+            }
         }
-        projectsMetaFile.writeText(arr.toString(2), Charsets.UTF_8)
     }
 
     fun createProject(
@@ -591,15 +618,19 @@ class WorkspaceManager(private val context: Context) {
         if (!empty) {
             writeStarterFiles(root)
         }
-        val updated = loadProjects() + config
-        saveProjects(updated)
+        synchronized(META_LOCK) {
+            val updated = loadProjects() + config
+            saveProjects(updated)
+        }
         syncVersionJson(id)
         return config
     }
 
     fun updateProjectConfig(updatedConfig: ProjectConfig) {
-        val updated = loadProjects().map { if (it.id == updatedConfig.id) updatedConfig else it }
-        saveProjects(updated)
+        synchronized(META_LOCK) {
+            val updated = loadProjects().map { if (it.id == updatedConfig.id) updatedConfig else it }
+            saveProjects(updated)
+        }
     }
 
     fun isBinaryPath(path: String): Boolean {

@@ -120,19 +120,41 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val (hasAsset, fileCount, projectsList) = withContext(Dispatchers.IO) {
                 val present = workspace.hasBundledSelfSource()
                 val count = if (present) workspace.countBundledSelfSourceFiles() else 0
-                val list = workspace.ensureDefaultProjects()
-                Triple(present, count, list)
+                workspace.ensureDefaultProjects()
+                val freshList = workspace.loadProjects()
+                Triple(present, count, freshList)
             }
+            val savedLastId = workspace.getLastActiveProjectId()
+            val shouldRestoreFromDisk = _uiState.value.activeProjectId.isBlank() &&
+                !savedLastId.isNullOrBlank() &&
+                projectsList.any { it.id == savedLastId }
+            val restoredAfterBootstrap = if (shouldRestoreFromDisk) {
+                projectsList.firstOrNull { it.id == savedLastId }
+            } else null
+
             _uiState.update { current ->
-                val activeStillExists = current.activeProjectId.isNotBlank() &&
-                    projectsList.any { it.id == current.activeProjectId }
+                val activeId = restoredAfterBootstrap?.id ?: current.activeProjectId
+                val activeStillExists = activeId.isNotBlank() && projectsList.any { it.id == activeId }
+                val keepCurrentOpen = !current.showWelcomeScreen && current.activeProjectId.isNotBlank()
                 current.copy(
                     projects = projectsList,
+                    activeProjectId = activeId,
+                    activeProjectName = restoredAfterBootstrap?.name ?: current.activeProjectName,
+                    selectedGeminiModel = restoredAfterBootstrap?.preferredAiModel ?: current.selectedGeminiModel,
                     hasBundledSelfSource = hasAsset,
                     selfSourceFileCount = fileCount,
                     isBootstrappingProjects = false,
-                    showWelcomeScreen = if (!activeStillExists) true else current.showWelcomeScreen
+                    showWelcomeScreen = when {
+                        restoredAfterBootstrap != null -> false
+                        keepCurrentOpen && activeStillExists -> false
+                        !activeStillExists -> true
+                        else -> current.showWelcomeScreen
+                    }
                 )
+            }
+            if (restoredAfterBootstrap != null) {
+                applyProjectAiPreferences(restoredAfterBootstrap)
+                refreshProjectWorkspace(restoredAfterBootstrap.id, openDefaultFile = true)
             }
         }
     }
