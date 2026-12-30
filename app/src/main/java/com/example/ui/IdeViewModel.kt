@@ -47,7 +47,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 
 class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -506,7 +508,12 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         val state = _uiState.value
         val activeProject = state.projects.firstOrNull { it.id == state.activeProjectId }
         val priorHistory = state.chatMessages
-            .filter { !it.isError && it.id != "welcome_msg" && it.id != activeAiLiveProgressId }
+            .filter {
+                !it.isError &&
+                    it.id != "welcome_msg" &&
+                    it.id != activeAiLiveProgressId &&
+                    it.text.trim() != "Đã dừng phản hồi AI."
+            }
 
         if (state.hasUnsavedChanges && state.activeFilePath != null && !state.isBinaryFile) {
             workspace.writeTextFile(state.activeProjectId, state.activeFilePath, state.activeFileContent)
@@ -527,7 +534,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
         )
         val liveProgressId = UUID.randomUUID().toString()
         activeAiLiveProgressId = liveProgressId
-        val liveChips = mutableListOf<FunctionCallChip>()
+        val liveChips = Collections.synchronizedList(mutableListOf<FunctionCallChip>())
         val initialModel = _uiState.value.selectedGeminiModel
         val initialThinkingMsg = ChatMessage(
             id = liveProgressId,
@@ -652,6 +659,60 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
             val bgEnabled = _uiState.value.aiBackgroundModeEnabled
             var finalResult: Result<com.example.data.remote.gemini.GeminiAgentResult>? = null
             var usedEntry: GeminiApiKeyEntry? = null
+            val requestStartedAt = System.currentTimeMillis()
+            val liveStatusRef = AtomicReference("Đang chờ $model phản hồi...")
+            val activeKeyLabelRef = AtomicReference(orderedKeys.first().label)
+
+            fun publishLiveProgress(statusText: String) {
+                if (activeAiLiveProgressId != liveProgressId) return
+                val elapsedSec = ((System.currentTimeMillis() - requestStartedAt) / 1000L).coerceAtLeast(0L)
+                val labelWithTimer = if (elapsedSec >= 3L) "$statusText (${elapsedSec}s)" else statusText
+                if (bgEnabled) {
+                    AiBackgroundService.startOrUpdate(
+                        getApplication(),
+                        "AI đang thao tác mã (${state.activeProjectName})",
+                        labelWithTimer
+                    )
+                }
+                val chipsSnapshot = synchronized(liveChips) {
+                    if (liveChips.isEmpty()) {
+                        listOf(
+                            FunctionCallChip(
+                                id = "init_wait",
+                                toolName = "model",
+                                label = labelWithTimer,
+                                isCompleted = false
+                            )
+                        )
+                    } else {
+                        liveChips.toList()
+                    }
+                }
+                val keyLabel = activeKeyLabelRef.get()
+                val hasToolChips = synchronized(liveChips) { liveChips.isNotEmpty() }
+                _uiState.update { current ->
+                    if (activeAiLiveProgressId != liveProgressId) return@update current
+                    val withoutLive = current.chatMessages.filterNot { it.id == liveProgressId }
+                    val progressMsg = ChatMessage(
+                        id = liveProgressId,
+                        isUser = false,
+                        text = if (!hasToolChips) {
+                            "Đang xử lý ($keyLabel)..."
+                        } else {
+                            labelWithTimer
+                        },
+                        toolChips = chipsSnapshot
+                    )
+                    current.copy(chatMessages = withoutLive + progressMsg)
+                }
+            }
+
+            val tickerJob = launch {
+                while (isActive) {
+                    delay(1000L)
+                    publishLiveProgress(liveStatusRef.get())
+                }
+            }
 
             try {
                 if (bgEnabled) {
@@ -664,6 +725,8 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
 
                 for ((idx, keyEntry) in orderedKeys.withIndex()) {
                     usedEntry = keyEntry
+                    activeKeyLabelRef.set(keyEntry.label)
+                    liveStatusRef.set("Đang chờ $model phản hồi...")
                     val attempt = geminiClient.runAgentChat(
                         apiKey = keyEntry.apiKey,
                         model = model,
@@ -672,30 +735,21 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         delegate = delegate,
                         options = requestOptions,
                         conversationHistory = priorHistory,
+                        onStreamStatus = { status ->
+                            liveStatusRef.set(status)
+                            publishLiveProgress(status)
+                        },
                         onToolProgress = { chip ->
-                            val existingIdx = liveChips.indexOfFirst { it.id == chip.id }
-                            if (existingIdx >= 0) {
-                                liveChips[existingIdx] = chip
-                            } else {
-                                liveChips.add(chip)
+                            synchronized(liveChips) {
+                                val existingIdx = liveChips.indexOfFirst { it.id == chip.id }
+                                if (existingIdx >= 0) {
+                                    liveChips[existingIdx] = chip
+                                } else {
+                                    liveChips.add(chip)
+                                }
                             }
-                            if (bgEnabled) {
-                                AiBackgroundService.startOrUpdate(
-                                    getApplication(),
-                                    "AI đang thao tác mã (${state.activeProjectName})",
-                                    chip.label
-                                )
-                            }
-                            _uiState.update { current ->
-                                val withoutLive = current.chatMessages.filterNot { it.id == liveProgressId }
-                                val progressMsg = ChatMessage(
-                                    id = liveProgressId,
-                                    isUser = false,
-                                    text = "Đang xử lý (${keyEntry.label})...",
-                                    toolChips = liveChips.toList()
-                                )
-                                current.copy(chatMessages = withoutLive + progressMsg)
-                            }
+                            liveStatusRef.set(chip.label)
+                            publishLiveProgress(chip.label)
                         }
                     )
                     finalResult = attempt
@@ -705,6 +759,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                         break
                     }
                 }
+                tickerJob.cancel()
 
                 if (usedEntry != null && usedEntry.id != vaultState.activeGeminiKeyId && finalResult?.isSuccess == true) {
                     selectActiveGeminiKey(usedEntry.id)
@@ -762,6 +817,7 @@ class IdeViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
             } finally {
+                tickerJob.cancel()
                 if (activeAiLiveProgressId == liveProgressId) {
                     activeAiLiveProgressId = null
                 }

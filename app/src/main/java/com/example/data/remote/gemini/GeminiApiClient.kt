@@ -6,7 +6,10 @@ import com.example.model.ChatMessage
 import com.example.model.DEFAULT_DROIDFORGE_SYSTEM_PROMPT
 import com.example.model.FunctionCallChip
 import com.example.model.GeminiModelOption
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
@@ -15,11 +18,13 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.SocketTimeoutException
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class QuotaExceededException(message: String) : IllegalStateException(message)
+class ModelTimeoutException(message: String, cause: Throwable? = null) : IllegalStateException(message, cause)
 
 interface GeminiToolDelegate {
     fun listFiles(path: String): String
@@ -46,14 +51,25 @@ data class GeminiAgentResult(
 
 class GeminiApiClient {
 
-    private val client = NetworkModule.httpClient.newBuilder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+    // Streaming SSE client: keeps socket alive while thinking/output tokens stream in.
+    private val streamClient = NetworkModule.httpClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
         .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
         .build()
+
+    // Non-streaming fallback client: generous timeout for heavy reasoning models.
+    private val nonStreamClient = NetworkModule.httpClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.SECONDS)
+        .build()
+
     private val probeClient = NetworkModule.httpClient.newBuilder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -183,7 +199,7 @@ class GeminiApiClient {
                         }
                     }
                 }.getOrElse { ex ->
-                    if (ex is SocketTimeoutException) "Quá thời gian phản hồi (>15s)"
+                    if (ex is SocketTimeoutException) "Quá thời gian phản hồi (>30s)"
                     else scrubKey(ex.message ?: "Lỗi mạng", trimmedKey)
                 }
 
@@ -205,38 +221,13 @@ class GeminiApiClient {
         delegate: GeminiToolDelegate,
         onToolProgress: (FunctionCallChip) -> Unit,
         options: GeminiRequestOptions = GeminiRequestOptions(),
-        conversationHistory: List<ChatMessage> = emptyList()
+        conversationHistory: List<ChatMessage> = emptyList(),
+        onStreamStatus: (String) -> Unit = {}
     ): Result<GeminiAgentResult> = withContext(Dispatchers.IO) {
         runCatching {
             require(apiKey.isNotBlank()) { "Vui lòng nhập GEMINI_API_KEY trong Tab Projects -> Vault." }
 
-            val contents = JSONArray()
-            val cleanHistory = conversationHistory
-                .filter { !it.isError && it.id != "welcome_msg" && it.text.isNotBlank() }
-                .takeLast(16)
-            for (msg in cleanHistory) {
-                contents.put(
-                    JSONObject().apply {
-                        put("role", if (msg.isUser) "user" else "model")
-                        put("parts", JSONArray().put(JSONObject().put("text", msg.text.take(6000))))
-                    }
-                )
-            }
-
-            val fullUserText = buildString {
-                if (contextSummary.isNotBlank()) {
-                    appendLine("[Ngữ cảnh IDE hiện tại]")
-                    appendLine(contextSummary)
-                    appendLine()
-                }
-                append(userPrompt)
-            }
-            contents.put(
-                JSONObject().apply {
-                    put("role", "user")
-                    put("parts", JSONArray().put(JSONObject().put("text", fullUserText)))
-                }
-            )
+            val contents = buildSanitizedContents(conversationHistory, contextSummary, userPrompt)
 
             val collectedChips = mutableListOf<FunctionCallChip>()
             val collectedProposals = mutableListOf<AiPatchProposal>()
@@ -246,13 +237,15 @@ class GeminiApiClient {
             // Multi-turn function calling loop (max 8 rounds)
             for (round in 0 until 8) {
                 coroutineContext.ensureActive()
-                val responseJson = executeGenerateContent(
+                val responseJson = executeGenerateContentWithRetry(
                     apiKey = apiKey,
                     model = model,
                     contents = contents,
                     options = options,
-                    includeThinkingConfig = includeThinkingConfig
+                    includeThinkingConfig = includeThinkingConfig,
+                    onStreamStatus = onStreamStatus
                 ).getOrElse { err ->
+                    if (err is CancellationException) throw err
                     val msg = err.message.orEmpty()
                     val thinkingRejected = includeThinkingConfig &&
                         (msg.contains("thinking", ignoreCase = true) ||
@@ -260,12 +253,13 @@ class GeminiApiClient {
                             msg.contains("thinking_budget", ignoreCase = true))
                     if (thinkingRejected) {
                         includeThinkingConfig = false
-                        executeGenerateContent(
+                        executeGenerateContentWithRetry(
                             apiKey = apiKey,
                             model = model,
                             contents = contents,
                             options = options,
-                            includeThinkingConfig = false
+                            includeThinkingConfig = false,
+                            onStreamStatus = onStreamStatus
                         ).getOrThrow()
                     } else {
                         throw err
@@ -278,6 +272,9 @@ class GeminiApiClient {
                 }
 
                 val modelContent = candidates.getJSONObject(0).getJSONObject("content")
+                if (!modelContent.has("role")) {
+                    modelContent.put("role", "model")
+                }
                 contents.put(modelContent)
 
                 val parts = modelContent.optJSONArray("parts") ?: JSONArray()
@@ -412,13 +409,68 @@ class GeminiApiClient {
         }
     }
 
-    private fun executeGenerateContent(
-        apiKey: String,
-        model: String,
+    internal fun buildSanitizedContents(
+        conversationHistory: List<ChatMessage>,
+        contextSummary: String,
+        userPrompt: String
+    ): JSONArray {
+        val contents = JSONArray()
+        val filtered = conversationHistory
+            .filter {
+                !it.isError &&
+                    it.id != "welcome_msg" &&
+                    it.text.isNotBlank() &&
+                    it.text.trim() != "Đã dừng phản hồi AI."
+            }
+            .takeLast(16)
+            .dropWhile { !it.isUser }
+
+        val mergedRoles = mutableListOf<Pair<String, StringBuilder>>()
+        for (msg in filtered) {
+            val role = if (msg.isUser) "user" else "model"
+            val chunk = msg.text.take(6000)
+            val last = mergedRoles.lastOrNull()
+            if (last != null && last.first == role) {
+                last.second.append("\n\n").append(chunk)
+            } else {
+                mergedRoles.add(role to StringBuilder(chunk))
+            }
+        }
+        // Ensure we don't end history with a "user" turn right before appending the new "user" turn
+        if (mergedRoles.lastOrNull()?.first == "user") {
+            mergedRoles.removeAt(mergedRoles.lastIndex)
+        }
+        for ((role, textBuilder) in mergedRoles) {
+            contents.put(
+                JSONObject().apply {
+                    put("role", role)
+                    put("parts", JSONArray().put(JSONObject().put("text", textBuilder.toString())))
+                }
+            )
+        }
+
+        val fullUserText = buildString {
+            if (contextSummary.isNotBlank()) {
+                appendLine("[Ngữ cảnh IDE hiện tại]")
+                appendLine(contextSummary)
+                appendLine()
+            }
+            append(userPrompt)
+        }
+        contents.put(
+            JSONObject().apply {
+                put("role", "user")
+                put("parts", JSONArray().put(JSONObject().put("text", fullUserText)))
+            }
+        )
+        return contents
+    }
+
+    private fun buildGenerateRequestBody(
         contents: JSONArray,
         options: GeminiRequestOptions,
         includeThinkingConfig: Boolean
-    ): Result<JSONObject> = runCatching {
+    ): JSONObject {
         val generationConfig = JSONObject().apply {
             put("temperature", options.temperature.toDouble().coerceIn(0.0, 2.0))
             put("maxOutputTokens", options.maxOutputTokens.coerceIn(256, 32768))
@@ -429,7 +481,7 @@ class GeminiApiClient {
                 )
             }
         }
-        val requestBody = JSONObject().apply {
+        return JSONObject().apply {
             if (options.useSystemPrompt && options.systemPrompt.isNotBlank()) {
                 put("system_instruction", buildSystemInstruction(options.systemPrompt))
             }
@@ -437,14 +489,254 @@ class GeminiApiClient {
             put("tools", buildToolDeclarations())
             put("generationConfig", generationConfig)
         }
+    }
+
+    private suspend fun executeGenerateContentWithRetry(
+        apiKey: String,
+        model: String,
+        contents: JSONArray,
+        options: GeminiRequestOptions,
+        includeThinkingConfig: Boolean,
+        onStreamStatus: (String) -> Unit
+    ): Result<JSONObject> {
+        val requestBody = buildGenerateRequestBody(contents, options, includeThinkingConfig)
+        val bodyJson = requestBody.toString()
+
+        // Try SSE streaming first (prevents read timeouts while reasoning/generating).
+        var lastError: Throwable? = null
+        for (attempt in 0..1) {
+            coroutineContext.ensureActive()
+            val streamRes = executeStreamGenerateContent(apiKey, model, bodyJson, onStreamStatus)
+            if (streamRes.isSuccess) return streamRes
+
+            val err = streamRes.exceptionOrNull()!!
+            if (err is CancellationException) throw err
+            lastError = err
+
+            val msg = err.message.orEmpty()
+            val sseUnsupported = msg.contains("SSE_UNSUPPORTED")
+            if (sseUnsupported) {
+                // Immediately fall back to non-streaming with 120s read timeout
+                onStreamStatus("Đang nhận phản hồi từ $model...")
+                return executeNonStreamGenerateContent(apiKey, model, bodyJson)
+            }
+
+            // Retry once on transient 503/504 overload
+            val isTransient = msg.contains("(503)") || msg.contains("(504)") ||
+                msg.contains("HTTP 503") || msg.contains("HTTP 504")
+            if (isTransient && attempt == 0) {
+                onStreamStatus("$model đang bận, tự động thử lại...")
+                delay(1500L)
+                continue
+            }
+            break
+        }
+        return Result.failure(lastError ?: IllegalStateException("Lỗi gọi Gemini API"))
+    }
+
+    private suspend fun executeStreamGenerateContent(
+        apiKey: String,
+        model: String,
+        bodyJson: String,
+        onStreamStatus: (String) -> Unit
+    ): Result<JSONObject> = runCatching {
+        val url = "$baseUrl/models/$model:streamGenerateContent?alt=sse&key=$apiKey"
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "text/event-stream")
+            .post(bodyJson.toRequestBody(jsonMediaType))
+            .build()
+
+        val call = streamClient.newCall(req)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
+            }
+        }
+        try {
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    if (resp.code == 405 || resp.code == 501) {
+                        throw IllegalStateException("SSE_UNSUPPORTED")
+                    }
+                    val errMsg = runCatching {
+                        JSONObject(body).getJSONObject("error").getString("message")
+                    }.getOrDefault("Gemini API lỗi HTTP ${resp.code}")
+                    val safeMsg = scrubKey(errMsg, apiKey)
+                    if (resp.code == 429) {
+                        throw QuotaExceededException("Hết quota/RPM (429): $safeMsg")
+                    }
+                    if (resp.code == 400 && safeMsg.contains("stream", ignoreCase = true)) {
+                        throw IllegalStateException("SSE_UNSUPPORTED")
+                    }
+                    val hint = when (resp.code) {
+                        503 -> "Model $model đang quá tải (503). Hãy đổi sang gemini-3.5-flash-lite hoặc thử lại sau. ($safeMsg)"
+                        504 -> "Máy chủ $model phản hồi quá hạn (504). Hãy thử lại hoặc đổi sang gemini-3.5-flash-lite. ($safeMsg)"
+                        404 -> "Model $model không còn khả dụng (404). Hãy đổi sang gemini-3.5-flash-lite. ($safeMsg)"
+                        else -> "HTTP ${resp.code}: $safeMsg"
+                    }
+                    throw IllegalStateException(hint)
+                }
+
+                val respBody = resp.body ?: throw IllegalStateException("SSE_UNSUPPORTED")
+                val mergedParts = mutableListOf<JSONObject>()
+                val sseDataBuffer = StringBuilder()
+                var emittedThoughtStatus = false
+                var totalTextChars = 0
+                var lastStatusEmitAt = 0L
+
+                respBody.byteStream().bufferedReader(Charsets.UTF_8).use { reader ->
+                    while (true) {
+                        coroutineContext.ensureActive()
+                        val line = reader.readLine() ?: break
+                        if (line.startsWith("data:")) {
+                            val payload = line.removePrefix("data:").trimStart()
+                            if (payload == "[DONE]") break
+                            if (sseDataBuffer.isNotEmpty()) sseDataBuffer.append('\n')
+                            sseDataBuffer.append(payload)
+                        } else if (line.isBlank() && sseDataBuffer.isNotEmpty()) {
+                            val chunkStr = sseDataBuffer.toString().trim()
+                            sseDataBuffer.setLength(0)
+                            if (chunkStr.isNotEmpty() && chunkStr != "[DONE]") {
+                                val chunkStats = appendSseChunkParts(chunkStr, mergedParts)
+                                if (chunkStats.sawThought && !emittedThoughtStatus) {
+                                    emittedThoughtStatus = true
+                                    onStreamStatus("$model đang suy luận...")
+                                }
+                                if (chunkStats.addedTextChars > 0) {
+                                    totalTextChars += chunkStats.addedTextChars
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastStatusEmitAt >= 600L) {
+                                        lastStatusEmitAt = now
+                                        onStreamStatus("$model đang trả lời ($totalTextChars ký tự)...")
+                                    }
+                                }
+                                if (chunkStats.sawFunctionCall) {
+                                    onStreamStatus("$model đang gọi công cụ dự án...")
+                                }
+                            }
+                        }
+                    }
+                    if (sseDataBuffer.isNotEmpty()) {
+                        val tail = sseDataBuffer.toString().trim()
+                        if (tail.isNotEmpty() && tail != "[DONE]") {
+                            appendSseChunkParts(tail, mergedParts)
+                        }
+                    }
+                }
+
+                if (mergedParts.isEmpty()) {
+                    throw IllegalStateException("SSE_UNSUPPORTED")
+                }
+
+                JSONObject().put(
+                    "candidates",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "content",
+                            JSONObject()
+                                .put("role", "model")
+                                .put("parts", JSONArray(mergedParts))
+                        )
+                    )
+                )
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (ste: SocketTimeoutException) {
+            throw ModelTimeoutException(
+                "Quá thời gian chờ dữ liệu từ $model (>90s không có gói tin mới). Hãy giảm mức suy luận (thinkingBudget) trong Cài đặt AI hoặc đổi sang gemini-3.5-flash-lite.",
+                ste
+            )
+        } catch (ioe: IOException) {
+            coroutineContext.ensureActive()
+            throw IllegalStateException(scrubKey(ioe.message ?: "Lỗi kết nối mạng với Gemini API", apiKey), ioe)
+        } catch (t: Throwable) {
+            if (t is QuotaExceededException || t is ModelTimeoutException || t is IllegalStateException) throw t
+            throw IllegalStateException(scrubKey(t.message ?: "Lỗi kết nối Gemini API", apiKey), t)
+        } finally {
+            cancelHandle?.dispose()
+        }
+    }
+
+    internal data class ChunkStats(
+        val sawThought: Boolean = false,
+        val addedTextChars: Int = 0,
+        val sawFunctionCall: Boolean = false
+    )
+
+    internal fun appendSseChunkParts(chunkJson: String, mergedParts: MutableList<JSONObject>): ChunkStats {
+        val obj = runCatching { JSONObject(chunkJson) }.getOrNull() ?: return ChunkStats()
+        val errObj = obj.optJSONObject("error")
+        if (errObj != null) {
+            val code = errObj.optInt("code", 0)
+            val msg = errObj.optString("message", "Lỗi stream Gemini")
+            if (code == 429) throw QuotaExceededException("Hết quota/RPM (429): $msg")
+            throw IllegalStateException(if (code > 0) "HTTP $code: $msg" else msg)
+        }
+        val candidates = obj.optJSONArray("candidates") ?: return ChunkStats()
+        if (candidates.length() == 0) return ChunkStats()
+        val parts = candidates.getJSONObject(0).optJSONObject("content")?.optJSONArray("parts") ?: return ChunkStats()
+
+        var sawThought = false
+        var addedTextChars = 0
+        var sawFunctionCall = false
+
+        for (i in 0 until parts.length()) {
+            val part = parts.getJSONObject(i)
+            val isThought = part.optBoolean("thought", false)
+            if (isThought) sawThought = true
+
+            if (part.has("functionCall")) {
+                sawFunctionCall = true
+                mergedParts.add(JSONObject(part.toString()))
+                continue
+            }
+
+            if (part.has("text") && !part.has("thoughtSignature")) {
+                val txt = part.getString("text")
+                if (!isThought) addedTextChars += txt.length
+                val prev = mergedParts.lastOrNull()
+                val canMerge = prev != null &&
+                    prev.has("text") &&
+                    !prev.has("functionCall") &&
+                    !prev.has("thoughtSignature") &&
+                    prev.optBoolean("thought", false) == isThought
+                if (canMerge) {
+                    prev!!.put("text", prev.getString("text") + txt)
+                } else {
+                    mergedParts.add(JSONObject(part.toString()))
+                }
+            } else {
+                if (part.has("text") && !isThought) {
+                    addedTextChars += part.optString("text", "").length
+                }
+                mergedParts.add(JSONObject(part.toString()))
+            }
+        }
+        return ChunkStats(sawThought, addedTextChars, sawFunctionCall)
+    }
+
+    private suspend fun executeNonStreamGenerateContent(
+        apiKey: String,
+        model: String,
+        bodyJson: String
+    ): Result<JSONObject> = runCatching {
         val url = "$baseUrl/models/$model:generateContent?key=$apiKey"
         val req = Request.Builder()
             .url(url)
-            .post(requestBody.toString().toRequestBody(jsonMediaType))
+            .post(bodyJson.toRequestBody(jsonMediaType))
             .build()
 
+        val call = nonStreamClient.newCall(req)
+        val cancelHandle = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                call.cancel()
+            }
+        }
         try {
-            client.newCall(req).execute().use { resp ->
+            call.execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     val errMsg = runCatching {
@@ -456,6 +748,7 @@ class GeminiApiClient {
                     }
                     val hint = when (resp.code) {
                         503 -> "Model $model đang quá tải (503). Hãy đổi sang gemini-3.5-flash-lite hoặc thử lại sau. ($safeMsg)"
+                        504 -> "Máy chủ $model phản hồi quá hạn (504). Hãy thử lại hoặc đổi sang gemini-3.5-flash-lite. ($safeMsg)"
                         404 -> "Model $model không còn khả dụng (404). Hãy đổi sang gemini-3.5-flash-lite. ($safeMsg)"
                         else -> "HTTP ${resp.code}: $safeMsg"
                     }
@@ -463,11 +756,21 @@ class GeminiApiClient {
                 }
                 JSONObject(body)
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (ste: SocketTimeoutException) {
-            throw IllegalStateException("Quá thời gian chờ phản hồi từ $model (>35s). Hãy thử đổi sang gemini-3.5-flash-lite.", ste)
+            throw ModelTimeoutException(
+                "Quá thời gian chờ phản hồi từ $model (>120s). Hãy giảm mức suy luận (thinkingBudget) trong Cài đặt AI hoặc đổi sang gemini-3.5-flash-lite.",
+                ste
+            )
+        } catch (ioe: IOException) {
+            coroutineContext.ensureActive()
+            throw IllegalStateException(scrubKey(ioe.message ?: "Lỗi kết nối mạng với Gemini API", apiKey), ioe)
         } catch (t: Throwable) {
-            if (t is QuotaExceededException || t is IllegalStateException) throw t
+            if (t is QuotaExceededException || t is ModelTimeoutException || t is IllegalStateException) throw t
             throw IllegalStateException(scrubKey(t.message ?: "Lỗi kết nối Gemini API", apiKey), t)
+        } finally {
+            cancelHandle?.dispose()
         }
     }
 
