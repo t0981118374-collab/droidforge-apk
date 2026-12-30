@@ -251,4 +251,55 @@ class IdeCoreLogicTest {
         val afterDelete = manager.ensureDefaultProjects()
         assertFalse(afterDelete.any { it.id == WorkspaceManager.SELF_HOST_PROJECT_ID })
     }
+
+    @Test
+    fun geminiSseMergerAndHistorySanitizerWorkCorrectly() {
+        val client = com.example.data.remote.gemini.GeminiApiClient()
+        val merged = mutableListOf<org.json.JSONObject>()
+
+        client.appendSseChunkParts(
+            """{"candidates":[{"content":{"parts":[{"thought":true,"text":"Think 1. "}]}}]}""",
+            merged
+        )
+        client.appendSseChunkParts(
+            """{"candidates":[{"content":{"parts":[{"thought":true,"text":"Think 2."}]}}]}""",
+            merged
+        )
+        client.appendSseChunkParts(
+            """{"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}""",
+            merged
+        )
+        client.appendSseChunkParts(
+            """{"candidates":[{"content":{"parts":[{"text":"world!"}]}}]}""",
+            merged
+        )
+        client.appendSseChunkParts(
+            """{"candidates":[{"content":{"parts":[{"functionCall":{"name":"list_files","args":{}},"thoughtSignature":"sig_123"}]}}]}""",
+            merged
+        )
+
+        assertEquals(3, merged.size)
+        assertEquals(true, merged[0].optBoolean("thought", false))
+        assertEquals("Think 1. Think 2.", merged[0].getString("text"))
+        assertEquals("Hello world!", merged[1].getString("text"))
+        assertEquals("list_files", merged[2].getJSONObject("functionCall").getString("name"))
+        assertEquals("sig_123", merged[2].getString("thoughtSignature"))
+
+        val history = listOf(
+            com.example.model.ChatMessage(id = "m0", isUser = false, text = "Orphan model msg"),
+            com.example.model.ChatMessage(id = "m1", isUser = true, text = "Hi"),
+            com.example.model.ChatMessage(id = "m2", isUser = false, text = "Đã dừng phản hồi AI."),
+            com.example.model.ChatMessage(id = "m3", isUser = true, text = "Retry"),
+            com.example.model.ChatMessage(id = "m4", isUser = false, text = "Ok!"),
+            com.example.model.ChatMessage(id = "m5", isUser = true, text = "Dangling user")
+        )
+        val contents = client.buildSanitizedContents(history, "Active project: Demo", "New prompt")
+        assertEquals(3, contents.length())
+        assertEquals("user", contents.getJSONObject(0).getString("role"))
+        assertTrue(contents.getJSONObject(0).getJSONArray("parts").getJSONObject(0).getString("text").contains("Retry"))
+        assertEquals("model", contents.getJSONObject(1).getString("role"))
+        assertEquals("Ok!", contents.getJSONObject(1).getJSONArray("parts").getJSONObject(0).getString("text"))
+        assertEquals("user", contents.getJSONObject(2).getString("role"))
+        assertTrue(contents.getJSONObject(2).getJSONArray("parts").getJSONObject(0).getString("text").contains("New prompt"))
+    }
 }
